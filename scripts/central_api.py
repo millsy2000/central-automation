@@ -1,6 +1,7 @@
 import requests
 
 from central_auth import CentralAuth
+from urllib.parse import quote
 
 
 class CentralAPI:
@@ -14,52 +15,63 @@ class CentralAPI:
         self.session = requests.Session()
 
     def get(self, endpoint, params=None):
-
+    
         if not endpoint.startswith("/") or endpoint.startswith("//"):
             raise ValueError(
                 "Endpoint must be an absolute API path"
             )
-
+    
         url = f"{self.base_url}{endpoint}"
-
+    
         response = self.session.get(
             url,
             headers=self.auth.get_headers(),
             params=params,
             timeout=30
         )
-
-        # Attempt token refresh once
+    
         if response.status_code == 401:
-
+    
             print(
                 "Access token rejected. "
                 "Attempting OAuth refresh..."
             )
-
+    
             self.auth.refresh()
-
+    
             response = self.session.get(
                 url,
                 headers=self.auth.get_headers(),
                 params=params,
                 timeout=30
             )
-
+    
         if not response.ok:
             raise RuntimeError(
                 f"Central API request failed "
                 f"(HTTP {response.status_code}) "
                 f"for endpoint {endpoint}"
             )
-
-        try:
-            return response.json()
-
-        except ValueError:
-            raise RuntimeError(
-                "Central API returned invalid JSON"
-            )
+    
+        content_type = response.headers.get(
+            "Content-Type", ""
+        ).lower()
+    
+        if "json" in content_type:
+            try:
+                return response.json()
+            except ValueError:
+                raise RuntimeError(
+                    "Central API returned invalid JSON"
+                ) from None
+    
+        if "multipart/" in content_type:
+            return response.content
+    
+        if content_type.startswith("text/"):
+            return response.text
+    
+        return response.content
 
     def get_groups(self):
 
@@ -78,4 +90,40 @@ class CentralAPI:
             params={
                 "groups": ",".join(groups)
             }
+        )
+
+    def get_templates(self, group):
+        """
+        Retrieve all templates belonging to a Central group.
+        """
+    
+        group = quote(group, safe="")
+    
+        return self.get(
+            f"/configuration/v1/groups/{group}/templates?limit=20&offset=0",
+
+        )
+    
+    
+    def get_template(self, group, name):
+        """
+        Retrieve the configuration text of a specific template.
+        """
+    
+        group = quote(group, safe="")
+        name = quote(name, safe="")
+    
+        return self.get(
+            f"/configuration/v1/groups/{group}/templates/{name}"
+        )
+
+    def get_device_variables(self, serial):
+        """
+        Retrieve template variables for an individual device.
+        """
+    
+        serial = quote(serial, safe="")
+    
+        return self.get(
+            f"/configuration/v1/devices/{serial}/template_variables"
         )
