@@ -1,0 +1,43 @@
+################### GLOBAL PARAMS 1 ####################
+hostname %_sys_hostname%
+banner motd !                                                                                                                                                                                 
+*********************************************************
+
+                 Authorised Access Only
+
+*********************************************************
+!   
+user admin group administrators password plaintext %admin_pwd%
+clock timezone %_a_timezone%
+ntp server pool.ntp.org minpoll 4 maxpoll 4 iburst
+
+%if vsf_config%
+   %vsf_config%
+%endif%
+
+spanning-tree
+
+vlan 1
+
+interface mgmt
+    no shutdown
+    ip dhcp
+
+interface vlan 1
+    ip dhcp
+
+interface 1/1/1
+    description Access Point
+    no shutdown
+    no routing
+    vlan access 1
+
+interface 1/1/48
+    description Uplink
+    no shutdown
+    no routing
+    vlan access 1
+
+
+
+

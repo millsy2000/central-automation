@@ -127,3 +127,109 @@ class CentralAPI:
         return self.get(
             f"/configuration/v1/devices/{serial}/template_variables"
         )
+
+    def patch(self, endpoint, params=None, json_data=None, files=None):
+    
+        if not endpoint.startswith("/") or endpoint.startswith("//"):
+            raise ValueError("Invalid API endpoint")
+    
+        url = f"{self.base_url}{endpoint}"
+    
+        def send_request():
+            return self.session.patch(
+                url,
+                headers=self.auth.get_headers(),
+                params=params,
+                json=json_data,
+                files=files,
+                timeout=60
+            )
+    
+        response = send_request()
+    
+        if response.status_code == 401:
+    
+            print("Access token rejected. Refreshing...")
+    
+            self.auth.refresh()
+    
+            response = send_request()
+    
+        if response.status_code == 304:
+            return {"status": "not_modified"}
+    
+        if not response.ok:
+            raise RuntimeError(
+                f"Central PATCH failed "
+                f"(HTTP {response.status_code}) "
+                f"for {endpoint}: "
+                f"{response.text[:500]}"
+            )
+    
+        if not response.content:
+            return {"status": "success"}
+    
+        try:
+            return response.json()
+        except ValueError:
+            return {"status": "success"}
+
+    def update_template(
+        self,
+        group,
+        template_name,
+        template_content,
+        device_type="CX",
+        version="ALL",
+        model="ALL"
+    ):
+    
+        group = quote(group, safe="")
+    
+        endpoint = (
+            f"/configuration/v1/groups/{group}/templates"
+        )
+    
+        params = {
+            "name": template_name,
+            "device_type": device_type,
+            "version": version,
+            "model": model
+        }
+    
+        files = {
+            "template": (
+                f"{template_name}.txt",
+                template_content.encode("utf-8"),
+                "text/plain"
+            )
+        }
+    
+        return self.patch(
+            endpoint,
+            params=params,
+            files=files
+        )
+
+    def update_device_variables(self, serial, variables):
+    
+        if not isinstance(variables, dict) or not variables:
+            raise ValueError(
+                "Device variables must be a non-empty dictionary"
+            )
+    
+        serial = quote(serial, safe="")
+    
+        endpoint = (
+            f"/configuration/v1/devices/"
+            f"{serial}/template_variables"
+        )
+    
+        payload = {
+            "variables": variables
+        }
+    
+        return self.patch(
+            endpoint,
+            json_data=payload
+        )

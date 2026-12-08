@@ -5,5 +5,8 @@ central:
 
 template:
   name: cx-access
+  device_type: CX
+  version: ALL
+  model: ALL
 
 devices: []
