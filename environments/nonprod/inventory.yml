@@ -1,0 +1,9 @@
+environment: nonprod
+
+central:
+  group: CX-ACCESS-NONPROD
+
+template:
+  name: cx-access
+
+devices: []

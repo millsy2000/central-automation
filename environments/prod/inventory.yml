@@ -1,0 +1,9 @@
+environment: prod
+
+central:
+  group: CX-ACCESS-PROD
+
+template:
+  name: cx-access
+
+devices: []

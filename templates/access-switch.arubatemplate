@@ -1,0 +1,140 @@
+################### GLOBAL PARAMS 1 ####################
+hostname %_a_sys_hostname%
+banner motd !                                                                                                                                                                                 
+*********************************************************
+
+                 Authorised Access Only
+
+*********************************************************
+!   
+user admin group administrators password plaintext %admin_pwd%
+clock timezone %_a_timezone%
+!
+bfd
+!
+ntp server pool.ntp.org minpoll 4 maxpoll 4 iburst
+ntp enable
+!
+ssh server vrf default
+ssh server vrf mgmt
+ssh key-exchange-algorithms diffie-hellman-group14-sha256 curve25519-sha256
+!
+ip dns server-address 8.8.8.8
+!
+snmp-server vrf default
+snmp-server system-location %_a_system_location%
+snmp-server system-contact Networks On-Call 040000000
+https-server vrf mgmt
+spanning-tree mode rpvst
+spanning-tree
+!
+interface loopback 1
+    ip address %_a_ip_address__loopback% 255.255.255.255
+    ip ospf 1 area 0.0.0.0
+!
+router ospf 1
+    router-id %_a_ip_address__loopback%
+    max-metric router-lsa on-startup
+    passive-interface default
+    bfd all-interfaces
+    graceful-restart restart-interval 300
+    redistribute local loopback
+!
+!
+interface mgmt
+    no shutdown
+    ip dhcp
+!
+interface vlan 1
+    ip dhcp
+    no ipv6 dhcp
+!
+vlan 898
+    name VLAN-898
+!
+vlan 899
+    name VLAN-899
+!
+################### Access VSF 24 or 48 ####################
+%if vsf_Config%
+	%vsf_Config%
+%endif%
+
+!
+############## INTERFACE Config UPSTREAM to Cores for ACCESS Switch 24 Ports ##################
+%if vlan50=50%
+
+vlan 50
+    name VLAN-50
+!
+spanning-tree vlan 50
+spanning-tree vlan 50 priority %V50_priority%
+!
+interface vlan 50
+    description %LAG1_To_hostname%
+    ip mtu 9100
+    ip address %ip_address__vlan50% %subnet__vlan50%
+    ip ospf 1 area 0.0.0.0
+    no ip ospf passive
+!
+interface lag 1
+    description %LAG1_To_hostname%
+    no shutdown
+    no routing
+    vlan access 50
+    lacp mode active
+    spanning-tree port-type admin-edge
+    dhcpv4-snooping trust
+%endif%
+
+%if _b_uplink_ports%
+  interface %_b_uplink_ports%
+        description %LAG1_To_hostname%
+        no shutdown
+        mtu 9100
+        lag 1
+%endif%
+
+############################## Interface Config Params #################################
+!
+vlan 100
+    name VLAN-100
+
+!
+interface vlan 100
+    description DATA
+    ip address %_f_ip_address__vlan100%  %_f_subnet__vlan100%
+    ip helper-address 10.100.0.6
+    ip ospf 1 area 0.0.0.0
+    no ip ospf passive
+    dhcpv4-snooping
+!
+
+port-access role DHCP-Only
+    auth-mode client-mode
+    reauth-period 30
+!
+port-access role REJECT-AUTH
+    vlan access 898
+!
+aaa authentication port-access dot1x authenticator
+    radius server-group CRP-RADIUS
+    enable
+!
+aaa authentication port-access mac-auth
+    radius server-group CRP-RADIUS
+    enable
+!
+!
+
+%if _f_access_ports%
+ interface %_f_access_ports%
+ %_f_access_port_config%
+%endif%
+
+
+%if _f_downlink_ports%
+ interface %_f_downlink_ports%
+ %_f_downlink_port_config%
+%endif%
+
