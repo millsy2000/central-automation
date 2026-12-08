@@ -4,6 +4,11 @@ central:
   group: CX-ACCESS-NONPROD
 
 template:
-  name: cx-access
+  name: CX-ACCESS
+  device_type: CX
+  version: ALL
+  model: ALL
 
-devices: []
+devices:
+  - name: HOME_6200
+    serial: CN44LM803H
