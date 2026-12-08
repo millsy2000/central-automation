@@ -1,88 +1,81 @@
-import os
 import requests
 
-from dotenv import load_dotenv
+from central_auth import CentralAuth
 
 
 class CentralAPI:
+
     def __init__(self):
-        load_dotenv()
 
-        self.base_url = os.getenv(
-            "CENTRAL_BASE_URL", ""
-        ).rstrip("/")
+        self.auth = CentralAuth()
 
-        self.access_token = os.getenv(
-            "CENTRAL_ACCESS_TOKEN"
-        )
-
-        if not self.base_url.startswith("https://"):
-            raise ValueError(
-                "CENTRAL_BASE_URL must be a valid HTTPS URL"
-            )
-
-        if not self.access_token:
-            raise ValueError(
-                "CENTRAL_ACCESS_TOKEN is not configured"
-            )
+        self.base_url = self.auth.base_url
 
         self.session = requests.Session()
 
-        self.session.headers.update({
-            "Authorization": f"Bearer {self.access_token}",
-            "Accept": "application/json"
-        })
+    def get(self, endpoint, params=None):
 
-#    def get(self, endpoint, params=None):
-#        if not endpoint.startswith("/") or endpoint.startswith("//"):
-#            raise ValueError("Endpoint must be an absolute API path")
-#
-#        url = f"{self.base_url}{endpoint}"
-#
-#        response = self.session.get(
-#            url,
-#            params=params,
-#            timeout=30
-#        )
-#
-#        response.raise_for_status()
-#
-#        return response.json()
+        if not endpoint.startswith("/") or endpoint.startswith("//"):
+            raise ValueError(
+                "Endpoint must be an absolute API path"
+            )
+
+        url = f"{self.base_url}{endpoint}"
+
+        response = self.session.get(
+            url,
+            headers=self.auth.get_headers(),
+            params=params,
+            timeout=30
+        )
+
+        # Attempt token refresh once
+        if response.status_code == 401:
+
+            print(
+                "Access token rejected. "
+                "Attempting OAuth refresh..."
+            )
+
+            self.auth.refresh()
+
+            response = self.session.get(
+                url,
+                headers=self.auth.get_headers(),
+                params=params,
+                timeout=30
+            )
+
+        if not response.ok:
+            raise RuntimeError(
+                f"Central API request failed "
+                f"(HTTP {response.status_code}) "
+                f"for endpoint {endpoint}"
+            )
+
+        try:
+            return response.json()
+
+        except ValueError:
+            raise RuntimeError(
+                "Central API returned invalid JSON"
+            )
 
     def get_groups(self):
+
         return self.get(
             "/configuration/v2/groups",
             params={
-            "limit": 100,
-            "offset": 0
+                "limit": 100,
+                "offset": 0
             }
         )
 
     def get_template_group_modes(self, groups):
+
         return self.get(
             "/configuration/v2/groups/template_info",
-            params={"groups": ",".join(groups)}
+            params={
+                "groups": ",".join(groups)
+            }
         )
-    def get(self, endpoint, params=None):
-     if not endpoint.startswith("/") or endpoint.startswith("//"):
-         raise ValueError("Endpoint must be an absolute API path")
- 
-     url = f"{self.base_url}{endpoint}"
- 
-     response = self.session.get(
-         url,
-         params=params,
-         timeout=30
-     )
- 
-     print(f"\nRequest URL: {response.url}")
-     print(f"HTTP Status: {response.status_code}")
-     print(f"Content-Type: {response.headers.get('Content-Type')}")
- 
-     if not response.ok:
-         print("\nAPI Error Response:")
-         print(response.text[:2000])
- 
-     response.raise_for_status()
- 
-     return response.json()
