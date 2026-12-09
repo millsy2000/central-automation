@@ -35,6 +35,11 @@ jobs:
           python -m pip install --upgrade pip
           pip install -r requirements.txt
 
+      - name: show dir
+        run: | 
+           ls -la
+           ls -la scripts/
+
       - name: Validate Configuration
         run: |
           python scripts/validate.py
