@@ -128,6 +128,14 @@ jobs:
           python scripts/deploy.py \
             --environment nonprod \
             --operation template
+      
+      - name: Template Deployment
+        if: steps.changes.outputs.template == 'true'
+        run: |
+          python scripts/deploy.py \
+            --environment nonprod \
+            --operation template
+            --apply
 
       - name: Variable Deployment Dry Run
         if: steps.changes.outputs.variables == 'true'
@@ -135,6 +143,14 @@ jobs:
           python scripts/deploy.py \
             --environment nonprod \
             --operation variables
+
+      - name: Variable Deployment
+        if: steps.changes.outputs.variables == 'true'
+        run: |
+          python scripts/deploy.py \
+            --environment nonprod \
+            --operation variables
+            --apply
 
       - name: Deployment Summary
         if: always()
