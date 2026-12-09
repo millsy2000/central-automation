@@ -39,6 +39,8 @@ jobs:
         run: | 
            ls -la
            ls -la scripts/
+           ls -la /home/runner/work/central-automation/central-automation/templates
+           ls -la templates/
 
       - name: Validate Configuration
         run: |
