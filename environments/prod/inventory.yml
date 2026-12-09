@@ -4,7 +4,7 @@ central:
   group: CX-ACCESS-PROD
 
 template:
-  name: cx-access
+  name: CX-ACCESS
   device_type: CX
   version: ALL
   model: ALL
