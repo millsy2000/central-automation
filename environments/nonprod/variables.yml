@@ -3,7 +3,7 @@ devices:
     variables:
       _sys_serial: "CN44LM803H"
       _sys_lan_mac: "4c:d5:87:d3:0e:00"
-      _sys_hostname: "HOME-6200"
+      _sys_hostname: "HOME-6200test"
       admin_pwd: "Password123" 
       _a_timezone: "australia/canberra"
       vsf_config: "vsf member 1 \n  type jl726b"
