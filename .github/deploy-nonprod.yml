@@ -1,0 +1,62 @@
+name: Deploy Aruba Central NonProd
+
+on:
+  push:
+    branches:
+      - main
+
+    paths:
+      - 'templates/**'
+      - 'environments/nonprod/**'
+
+  workflow_dispatch:
+
+jobs:
+
+  deploy:
+    name: Deploy to NonProd
+
+    runs-on: ubuntu-latest
+
+    environment: nonprod
+
+    concurrency:
+      group: central-nonprod
+      cancel-in-progress: false
+
+    env:
+      CENTRAL_BASE_URL: ${{ secrets.CENTRAL_BASE_URL }}
+      CENTRAL_CLIENT_ID: ${{ secrets.CENTRAL_CLIENT_ID }}
+      CENTRAL_CLIENT_SECRET: ${{ secrets.CENTRAL_CLIENT_SECRET }}
+      CENTRAL_ACCESS_TOKEN: ${{ secrets.CENTRAL_ACCESS_TOKEN }}
+      CENTRAL_REFRESH_TOKEN: ${{ secrets.CENTRAL_REFRESH_TOKEN }}
+
+    steps:
+
+      - name: Checkout Repository
+        uses: actions/checkout@v4
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Install Dependencies
+        run: |
+          pip install -r requirements.txt
+
+      - name: Validate Configuration
+        run: |
+          python scripts/validate.py
+
+      - name: Template Deployment Dry Run
+        run: |
+          python scripts/deploy.py \
+            --environment nonprod \
+            --operation template
+
+      - name: Variable Deployment Dry Run
+        run: |
+          python scripts/deploy.py \
+            --environment nonprod \
+            --operation variables
