@@ -122,6 +122,16 @@ jobs:
           echo "Template deployment: $TEMPLATE_CHANGED"
           echo "Variable deployment: $VARIABLES_CHANGED"
 
+      - name: Refresh OAuth Tokens
+        if: |
+          steps.changes.outputs.template == 'true' ||
+          steps.changes.outputs.variables == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.GH_SECRETS_TOKEN }}
+        run: |
+          python scripts/refresh_github_tokens.py \
+            --environment nonprod
+
       - name: Template Deployment Dry Run
         if: steps.changes.outputs.template == 'true'
         run: |
