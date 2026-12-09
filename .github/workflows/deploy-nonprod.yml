@@ -4,12 +4,21 @@ on:
   push:
     branches:
       - main
-
     paths:
       - 'templates/**'
       - 'environments/nonprod/**'
 
   workflow_dispatch:
+    inputs:
+      operation:
+        description: 'Deployment operation'
+        required: true
+        default: 'both'
+        type: choice
+        options:
+          - template
+          - variables
+          - both
 
 jobs:
 
@@ -35,6 +44,8 @@ jobs:
 
       - name: Checkout Repository
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
 
       - name: Setup Python
         uses: actions/setup-python@v5
@@ -49,14 +60,92 @@ jobs:
         run: |
           python scripts/validate.py
 
+      - name: Detect Changed Files
+        id: changes
+        shell: bash
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          BEFORE_SHA: ${{ github.event.before }}
+          CURRENT_SHA: ${{ github.sha }}
+          MANUAL_OPERATION: ${{ inputs.operation }}
+        run: |
+          TEMPLATE_CHANGED=false
+          VARIABLES_CHANGED=false
+
+          if [[ "$EVENT_NAME" == "workflow_dispatch" ]]; then
+
+            case "$MANUAL_OPERATION" in
+              template)
+                TEMPLATE_CHANGED=true
+                ;;
+              variables)
+                VARIABLES_CHANGED=true
+                ;;
+              both)
+                TEMPLATE_CHANGED=true
+                VARIABLES_CHANGED=true
+                ;;
+              *)
+                echo "Invalid operation"
+                exit 1
+                ;;
+            esac
+
+          else
+
+            if [[ "$BEFORE_SHA" =~ ^0+$ ]]; then
+              echo "No previous commit available."
+              echo "Conservatively selecting both operations."
+              TEMPLATE_CHANGED=true
+              VARIABLES_CHANGED=true
+            else
+              git diff --name-only \
+                "$BEFORE_SHA" "$CURRENT_SHA" > changed-files.txt
+
+              echo "Changed files:"
+              cat changed-files.txt
+
+              if grep -q '^templates/' changed-files.txt; then
+                TEMPLATE_CHANGED=true
+              fi
+
+              if grep -q '^environments/nonprod/variables.yml$' changed-files.txt; then
+                VARIABLES_CHANGED=true
+              fi
+            fi
+
+          fi
+
+          echo "template=$TEMPLATE_CHANGED" >> "$GITHUB_OUTPUT"
+          echo "variables=$VARIABLES_CHANGED" >> "$GITHUB_OUTPUT"
+
+          echo "Template deployment: $TEMPLATE_CHANGED"
+          echo "Variable deployment: $VARIABLES_CHANGED"
+
       - name: Template Deployment Dry Run
+        if: steps.changes.outputs.template == 'true'
         run: |
           python scripts/deploy.py \
             --environment nonprod \
             --operation template
 
       - name: Variable Deployment Dry Run
+        if: steps.changes.outputs.variables == 'true'
         run: |
           python scripts/deploy.py \
             --environment nonprod \
             --operation variables
+
+      - name: Deployment Summary
+        if: always()
+        env:
+          TEMPLATE_CHANGED: ${{ steps.changes.outputs.template }}
+          VARIABLES_CHANGED: ${{ steps.changes.outputs.variables }}
+        run: |
+          echo "## Aruba Central NonProd Deployment" >> "$GITHUB_STEP_SUMMARY"
+          echo "" >> "$GITHUB_STEP_SUMMARY"
+          echo "- Environment: nonprod" >> "$GITHUB_STEP_SUMMARY"
+          echo "- Group: CX-ACCESS-NONPROD" >> "$GITHUB_STEP_SUMMARY"
+          echo "- Template selected: $TEMPLATE_CHANGED" >> "$GITHUB_STEP_SUMMARY"
+          echo "- Variables selected: $VARIABLES_CHANGED" >> "$GITHUB_STEP_SUMMARY"
+          echo "- Mode: Dry Run" >> "$GITHUB_STEP_SUMMARY"
