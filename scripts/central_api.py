@@ -233,3 +233,34 @@ class CentralAPI:
             endpoint,
             json_data=payload
         )
+
+    def get_switch_status(self, serial):
+    
+        from urllib.parse import quote
+    
+        serial = quote(serial, safe="")
+    
+        return self.get(
+            f"/monitoring/v1/switches/{serial}"
+        )
+    
+    def get_audit_trail(self, group, limit=100, offset=0):
+    
+        return self.get(
+            "/auditlogs/v1/events",
+            params={
+                "limit": limit,
+                "offset": offset,
+                "group_name": group
+            }
+        )
+    
+    def get_audit_details(self, event_id):
+    
+        from urllib.parse import quote
+    
+        event_id = quote(event_id, safe="")
+    
+        return self.get(
+            f"/auditlogs/v1/event_details/{event_id}"
+        )
