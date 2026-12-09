@@ -134,7 +134,7 @@ jobs:
         run: |
           python scripts/deploy.py \
             --environment nonprod \
-            --operation template
+            --operation template \
             --apply
 
       - name: Variable Deployment Dry Run
@@ -149,7 +149,7 @@ jobs:
         run: |
           python scripts/deploy.py \
             --environment nonprod \
-            --operation variables
+            --operation variables \
             --apply
 
       - name: Deployment Summary
