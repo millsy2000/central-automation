@@ -8,4 +8,4 @@ devices:
       _a_timezone: "australia/canberra"
       vsf_config: "vsf member 1 \n  type jl726b"
       description: "test description"
-      description2: "test description2"
+      description3: "test description3"
