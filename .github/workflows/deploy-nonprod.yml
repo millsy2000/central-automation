@@ -2,37 +2,33 @@ name: Deploy Aruba Central NonProd
 
 on:
   push:
-    branches:
-      - main
+    branches: [main]
     paths:
       - 'templates/**'
       - 'environments/nonprod/**'
-
   workflow_dispatch:
     inputs:
       operation:
-        description: 'Deployment operation'
+        description: Deployment operation
         required: true
-        default: 'both'
+        default: both
         type: choice
-        options:
-          - template
-          - variables
-          - both
+        options: [template, variables, both]
+
+permissions:
+  contents: read
+
+# Use the SAME group in any other workflow that refreshes the nonprod token pair.
+concurrency:
+  group: central-nonprod
+  cancel-in-progress: false
 
 jobs:
-
   deploy:
-    name: Deploy to NonProd
-
+    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
-
     environment: nonprod
-
-    concurrency:
-      group: central-nonprod
-      cancel-in-progress: false
-
+    timeout-minutes: 20
     env:
       CENTRAL_BASE_URL: ${{ secrets.CENTRAL_BASE_URL }}
       CENTRAL_CLIENT_ID: ${{ secrets.CENTRAL_CLIENT_ID }}
@@ -41,26 +37,24 @@ jobs:
       CENTRAL_REFRESH_TOKEN: ${{ secrets.CENTRAL_REFRESH_TOKEN }}
 
     steps:
-
-      - name: Checkout Repository
+      - name: Checkout repository
         uses: actions/checkout@v4
         with:
           fetch-depth: 0
+          persist-credentials: false
 
-      - name: Setup Python
+      - name: Set up Python
         uses: actions/setup-python@v5
         with:
           python-version: '3.12'
 
-      - name: Install Dependencies
-        run: |
-          pip install -r requirements.txt
+      - name: Install dependencies
+        run: python -m pip install -r requirements.txt
 
-      - name: Validate Configuration
-        run: |
-          python scripts/validate.py
+      - name: Validate configuration
+        run: python scripts/validate.py
 
-      - name: Detect Changed Files
+      - name: Detect changed files
         id: changes
         shell: bash
         env:
@@ -69,109 +63,97 @@ jobs:
           CURRENT_SHA: ${{ github.sha }}
           MANUAL_OPERATION: ${{ inputs.operation }}
         run: |
+          set -euo pipefail
           TEMPLATE_CHANGED=false
           VARIABLES_CHANGED=false
-
           if [[ "$EVENT_NAME" == "workflow_dispatch" ]]; then
-
             case "$MANUAL_OPERATION" in
-              template)
-                TEMPLATE_CHANGED=true
-                ;;
-              variables)
-                VARIABLES_CHANGED=true
-                ;;
-              both)
-                TEMPLATE_CHANGED=true
-                VARIABLES_CHANGED=true
-                ;;
-              *)
-                echo "Invalid operation"
-                exit 1
-                ;;
+              template) TEMPLATE_CHANGED=true ;;
+              variables) VARIABLES_CHANGED=true ;;
+              both) TEMPLATE_CHANGED=true; VARIABLES_CHANGED=true ;;
+              *) echo 'Invalid operation'; exit 1 ;;
             esac
-
           else
-
             if [[ "$BEFORE_SHA" =~ ^0+$ ]]; then
-              echo "No previous commit available."
-              echo "Conservatively selecting both operations."
               TEMPLATE_CHANGED=true
               VARIABLES_CHANGED=true
             else
-              git diff --name-only \
-                "$BEFORE_SHA" "$CURRENT_SHA" > changed-files.txt
-
-              echo "Changed files:"
-              cat changed-files.txt
-
-              if grep -q '^templates/' changed-files.txt; then
-                TEMPLATE_CHANGED=true
-              fi
-
-              if grep -q '^environments/nonprod/variables.yml$' changed-files.txt; then
-                VARIABLES_CHANGED=true
-              fi
+              git diff --name-only "$BEFORE_SHA" "$CURRENT_SHA" > changed-files.txt
+              if grep -q '^templates/' changed-files.txt; then TEMPLATE_CHANGED=true; fi
+              if grep -q '^environments/nonprod/' changed-files.txt; then VARIABLES_CHANGED=true; fi
             fi
-
           fi
-
           echo "template=$TEMPLATE_CHANGED" >> "$GITHUB_OUTPUT"
           echo "variables=$VARIABLES_CHANGED" >> "$GITHUB_OUTPUT"
+          echo "Template selected: $TEMPLATE_CHANGED"
+          echo "Variables selected: $VARIABLES_CHANGED"
 
-          echo "Template deployment: $TEMPLATE_CHANGED"
-          echo "Variable deployment: $VARIABLES_CHANGED"
-
-      - name: Refresh OAuth Tokens
-        if: |
-          steps.changes.outputs.template == 'true' ||
-          steps.changes.outputs.variables == 'true'
+      - name: Refresh and persist Central OAuth tokens
+        if: steps.changes.outputs.template == 'true' || steps.changes.outputs.variables == 'true'
         env:
           GH_TOKEN: ${{ secrets.GH_SECRETS_TOKEN }}
-        run: |
-          python scripts/refresh_github_tokens.py \
-            --environment nonprod
+        run: python scripts/refresh_github_tokens.py --environment nonprod
 
-      - name: Template Deployment Dry Run
+      # Each operation has its own baseline, taken immediately before that operation.
+      - name: Template precheck
         if: steps.changes.outputs.template == 'true'
-        run: |
-          python scripts/deploy.py \
-            --environment nonprod \
-            --operation template
-      
-      - name: Template Deployment
+        run: python scripts/precheck.py --environment nonprod --operation template --output template-baseline.json
+
+      - name: Deploy template
         if: steps.changes.outputs.template == 'true'
-        run: |
-          python scripts/deploy.py \
-            --environment nonprod \
-            --operation template \
-            --apply
+        run: python scripts/deploy.py --environment nonprod --operation template --apply
 
-      - name: Variable Deployment Dry Run
+      - name: Wait for Central Configuration Processing
+        run: sleep 20
+
+      - name: Template postcheck
+        if: steps.changes.outputs.template == 'true'
+        run: python scripts/postcheck.py --baseline template-baseline.json --output template-results.json --timeout 180 --interval 15
+
+      - name: Variables precheck
         if: steps.changes.outputs.variables == 'true'
-        run: |
-          python scripts/deploy.py \
-            --environment nonprod \
-            --operation variables
+        run: python scripts/precheck.py --environment nonprod --operation variables --output variables-baseline.json
 
-      - name: Variable Deployment
+      - name: Deploy variables
         if: steps.changes.outputs.variables == 'true'
-        run: |
-          python scripts/deploy.py \
-            --environment nonprod \
-            --operation variables \
-            --apply
+        run: python scripts/deploy.py --environment nonprod --operation variables --apply
 
-      - name: Deployment Summary
+      - name: Wait for Central Configuration Processing
+        run: sleep 20
+
+      - name: Variables postcheck
+        if: steps.changes.outputs.variables == 'true'
+        run: python scripts/postcheck.py --baseline variables-baseline.json --output variables-results.json --timeout 180 --interval 15
+
+      - name: Publish verification summary
         if: always()
-        env:
-          TEMPLATE_CHANGED: ${{ steps.changes.outputs.template }}
-          VARIABLES_CHANGED: ${{ steps.changes.outputs.variables }}
+        shell: bash
         run: |
-          echo "## Aruba Central NonProd Deployment" >> "$GITHUB_STEP_SUMMARY"
-          echo "" >> "$GITHUB_STEP_SUMMARY"
-          echo "- Environment: nonprod" >> "$GITHUB_STEP_SUMMARY"
-          echo "- Group: CX-ACCESS-NONPROD" >> "$GITHUB_STEP_SUMMARY"
-          echo "- Template selected: $TEMPLATE_CHANGED" >> "$GITHUB_STEP_SUMMARY"
-          echo "- Variables selected: $VARIABLES_CHANGED" >> "$GITHUB_STEP_SUMMARY"
-          echo "- Mode: Dry Run" >> "$GITHUB_STEP_SUMMARY"
+          echo '## Aruba Central NONPROD verification' >> "$GITHUB_STEP_SUMMARY"
+          echo '- Group: CX-ACCESS-NONPROD' >> "$GITHUB_STEP_SUMMARY"
+          echo '- Commit: `${{ github.sha }}`' >> "$GITHUB_STEP_SUMMARY"
+          for f in template-results.json variables-results.json; do
+            if [[ -f "$f" ]]; then
+              python - "$f" >> "$GITHUB_STEP_SUMMARY" <<'PY'
+          import json, sys
+          with open(sys.argv[1], encoding='utf-8') as stream:
+              report = json.load(stream)
+          print(f"- {report['operation']}: **{report['status']}**")
+          for device in report['devices']:
+              print(f"  - {device['serial']}: {device['state']}")
+          PY
+            fi
+          done
+
+      - name: Upload verification artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: central-nonprod-verification-${{ github.run_id }}
+          path: |
+            template-baseline.json
+            template-results.json
+            variables-baseline.json
+            variables-results.json
+          if-no-files-found: warn
+          retention-days: 7
