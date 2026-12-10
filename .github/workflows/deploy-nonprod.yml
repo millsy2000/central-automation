@@ -106,8 +106,8 @@ jobs:
       - name: Wait for Template Configuration Processing
         if: steps.changes.outputs.template == 'true'
         run: |
-          echo "Waiting 15 seconds for Central configuration processing..."
-          sleep 15
+          echo "Waiting 30 seconds for Central configuration processing..."
+          sleep 30
 
       - name: Template postcheck
         if: steps.changes.outputs.template == 'true'
@@ -124,8 +124,8 @@ jobs:
       - name: Wait for Variable Configuration Processing
         if: steps.changes.outputs.variables == 'true'
         run: |
-          echo "Waiting 15 seconds for Central configuration processing..."
-          sleep 15
+          echo "Waiting 30 seconds for Central configuration processing..."
+          sleep 30
 
       - name: Variables postcheck
         if: steps.changes.outputs.variables == 'true'
