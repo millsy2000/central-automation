@@ -115,7 +115,7 @@ jobs:
         run: |
           echo "Waiting 45 seconds for Central configuration processing..."
           sleep 45
-          
+
       - name: Template postcheck
         if: steps.changes.outputs.template == 'true'
         run: python scripts/postcheck.py --baseline template-baseline.json --output template-results.json --timeout 180 --interval 15
