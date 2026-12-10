@@ -264,3 +264,24 @@ class CentralAPI:
         return self.get(
             f"/auditlogs/v1/event_details/{event_id}"
         )
+
+    def get_device_configuration_details(self, serial, details=False):
+        """
+        Retrieve configuration details for a device
+        managed by an Aruba Central template group.
+    
+        details=False: Configuration summary only.
+        details=True: Include running configuration,
+                      Central-side configuration and errors.
+        """
+    
+        from urllib.parse import quote
+    
+        serial = quote(serial, safe="")
+    
+        return self.get(
+            f"/configuration/v1/devices/{serial}/config_details?details={details}",
+            params={
+                "details": str(details).lower()
+            }
+        )
