@@ -3,7 +3,7 @@ hostname %_sys_hostname%
 banner motd !                                                                                                                                                                                 
 *********************************************************
 
-                 Authorised Access Only Testing
+                 Authorised Access Only Testingg
 
 *********************************************************
 !   
@@ -32,12 +32,14 @@ interface 1/1/1
     no routing
     vlan access 1
 
+interface 1/1/2
+    description %description%
+    no shutdown
+    no routing
+    vlan access 1
+
 interface 1/1/48
     description Uplink
     no shutdown
     no routing
     vlan access 1
-
-
-
-
