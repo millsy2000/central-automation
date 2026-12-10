@@ -95,37 +95,30 @@ jobs:
         run: python scripts/refresh_github_tokens.py --environment nonprod
 
       # Each operation has its own baseline, taken immediately before that operation.
+      - name: Variables precheck
+        if: steps.changes.outputs.variables == 'true'
+        run: python scripts/precheck.py --environment nonprod --operation variables --output variables-baseline.json
+
       - name: Template precheck
         if: steps.changes.outputs.template == 'true'
         run: python scripts/precheck.py --environment nonprod --operation template --output template-baseline.json
+
+      - name: Deploy variables
+        if: steps.changes.outputs.variables == 'true'
+        run: python scripts/deploy.py --environment nonprod --operation variables --apply
 
       - name: Deploy template
         if: steps.changes.outputs.template == 'true'
         run: python scripts/deploy.py --environment nonprod --operation template --apply
 
       - name: Wait for Template Configuration Processing
-        if: steps.changes.outputs.template == 'true'
         run: |
-          echo "Waiting 30 seconds for Central configuration processing..."
-          sleep 30
-
+          echo "Waiting 45 seconds for Central configuration processing..."
+          sleep 45
+          
       - name: Template postcheck
         if: steps.changes.outputs.template == 'true'
         run: python scripts/postcheck.py --baseline template-baseline.json --output template-results.json --timeout 180 --interval 15
-
-      - name: Variables precheck
-        if: steps.changes.outputs.variables == 'true'
-        run: python scripts/precheck.py --environment nonprod --operation variables --output variables-baseline.json
-
-      - name: Deploy variables
-        if: steps.changes.outputs.variables == 'true'
-        run: python scripts/deploy.py --environment nonprod --operation variables --apply
-
-      - name: Wait for Variable Configuration Processing
-        if: steps.changes.outputs.variables == 'true'
-        run: |
-          echo "Waiting 30 seconds for Central configuration processing..."
-          sleep 30
 
       - name: Variables postcheck
         if: steps.changes.outputs.variables == 'true'
