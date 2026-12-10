@@ -7,4 +7,4 @@ devices:
       admin_pwd: "Password123" 
       _a_timezone: "australia/canberra"
       vsf_config: "vsf member 1 \n  type jl726b"
-      description: "test description1"
+      description: "test descri"
