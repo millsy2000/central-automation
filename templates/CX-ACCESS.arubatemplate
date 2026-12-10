@@ -44,12 +44,6 @@ interface 1/1/3
     no routing
     vlan access 1
 
-interface 1/1/4
-    description %description%
-    no shutdown
-    no routing
-    vlan access 1
-
 interface 1/1/48
     description Uplink
     no shutdown
