@@ -96,7 +96,24 @@ def main() -> int:
 if __name__ == "__main__":
     try:
         sys.exit(main())
+    except RuntimeError as error:
+
+        message = str(error)
+
+    # Only display errors explicitly sanitised by CentralAuth.
+        if message.startswith("OAuth refresh failed"):
+            print(f"[OAUTH ERROR] {message}", file=sys.stderr)
+        else:
+            print(
+                "[ERROR] Token refresh or persistence failed.",
+                file=sys.stderr
+            )
+
+        sys.exit(1)
+
     except Exception:
-        # Avoid raw exception traces, URLs or token-bearing HTTP diagnostics.
-        print("Token refresh/persistence failed. Stop deployment and inspect secret state securely.", file=sys.stderr)
+        print(
+            "[ERROR] Unexpected authentication failure.",
+            file=sys.stderr
+        )
         sys.exit(1)
