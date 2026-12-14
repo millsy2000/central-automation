@@ -9,4 +9,6 @@ template:
   version: ALL
   model: ALL
 
-devices: []
+devices: 
+  - name: DAFF-VSF-Access
+    serial: SG15KMY0N6

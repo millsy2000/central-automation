@@ -2,20 +2,28 @@ name: Test Aruba Central OAuth Refresh
 
 on:
   workflow_dispatch:
+    inputs:
+      environment:
+        description: 'Target environment'
+        required: true
+        type: choice
+        options:
+          - nonprod
+          - prod
 
 permissions:
   contents: read
+
+concurrency:
+  group: central-${{ inputs.environment }}
+  cancel-in-progress: false
 
 jobs:
   test-auth:
     name: Test OAuth Refresh
     runs-on: ubuntu-latest
 
-    environment: nonprod
-
-    concurrency:
-      group: central-nonprod
-      cancel-in-progress: false
+    environment: ${{ inputs.environment }}
 
     env:
       CENTRAL_BASE_URL: ${{ secrets.CENTRAL_BASE_URL }}
@@ -41,7 +49,7 @@ jobs:
       - name: Refresh OAuth Tokens
         run: |
           python scripts/refresh_github_tokens.py \
-            --environment nonprod
+            --environment "${{ inputs.environment }}"
 
       - name: Verify API Authentication
         run: |
