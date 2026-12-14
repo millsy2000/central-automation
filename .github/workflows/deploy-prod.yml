@@ -1,0 +1,142 @@
+name: Deploy Aruba Central Prod (Dry Run)
+
+on:
+  workflow_dispatch:
+    inputs:
+      commit_sha:
+        description: 'Full 40-character Git commit SHA to promote'
+        required: true
+        type: string
+      operation:
+        description: 'Deployment operation'
+        required: true
+        default: both
+        type: choice
+        options:
+          - template
+          - variables
+          - both
+      confirmation:
+        description: 'Type DEPLOY-PROD to confirm dry-run promotion'
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: central-prod
+  cancel-in-progress: false
+
+jobs:
+  dry-run:
+    name: Production promotion dry run
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    environment: prod
+    timeout-minutes: 15
+    env:
+      CENTRAL_BASE_URL: ${{ secrets.CENTRAL_BASE_URL }}
+      CENTRAL_CLIENT_ID: ${{ secrets.CENTRAL_CLIENT_ID }}
+      CENTRAL_CLIENT_SECRET: ${{ secrets.CENTRAL_CLIENT_SECRET }}
+      CENTRAL_ACCESS_TOKEN: ${{ secrets.CENTRAL_ACCESS_TOKEN }}
+      CENTRAL_REFRESH_TOKEN: ${{ secrets.CENTRAL_REFRESH_TOKEN }}
+      SELECTED_SHA: ${{ inputs.commit_sha }}
+      SELECTED_OPERATION: ${{ inputs.operation }}
+      CONFIRMATION: ${{ inputs.confirmation }}
+    steps:
+      - name: Validate manual confirmation and commit input
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ "$CONFIRMATION" != 'DEPLOY-PROD' ]]; then
+            echo 'Confirmation must be DEPLOY-PROD.' >&2
+            exit 1
+          fi
+          if [[ ! "$SELECTED_SHA" =~ ^[0-9a-fA-F]{40}$ ]]; then
+            echo 'A full 40-character hexadecimal commit SHA is required.' >&2
+            exit 1
+          fi
+          echo 'Manual confirmation and commit SHA format validated.'
+
+      - name: Checkout repository at main for promotion verification
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Validate selected commit belongs to main
+        shell: bash
+        run: |
+          set -euo pipefail
+          git cat-file -e "${SELECTED_SHA}^{commit}"
+          git merge-base --is-ancestor "$SELECTED_SHA" "${GITHUB_SHA}" || {
+            echo 'Selected commit is not reachable from the workflow main revision.' >&2
+            exit 1
+          }
+          echo "Selected commit: $SELECTED_SHA"
+          echo 'NOTE: Successful NONPROD deployment eligibility is not yet checked.'
+
+      - name: Checkout selected promotion commit
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.commit_sha }}
+          persist-credentials: false
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Install dependencies
+        run: python -m pip install -r requirements.txt
+
+      - name: Validate configuration
+        run: python scripts/validate.py
+
+      - name: Refresh and persist production OAuth credentials
+        env:
+          GH_TOKEN: ${{ secrets.GH_SECRETS_TOKEN }}
+        run: python scripts/refresh_github_tokens.py --environment prod
+
+      - name: Production template precheck
+        if: inputs.operation == 'template' || inputs.operation == 'both'
+        run: python scripts/precheck.py --environment prod --operation template --output prod-template-baseline.json
+
+      - name: Production variables precheck
+        if: inputs.operation == 'variables' || inputs.operation == 'both'
+        run: python scripts/precheck.py --environment prod --operation variables --output prod-variables-baseline.json
+
+      # Intentionally dry-run only. Keep variables before template for combined changes.
+      - name: Production variables dry run
+        if: inputs.operation == 'variables' || inputs.operation == 'both'
+        run: python scripts/deploy.py --environment prod --operation variables
+
+      - name: Production template dry run
+        if: inputs.operation == 'template' || inputs.operation == 'both'
+        run: python scripts/deploy.py --environment prod --operation template
+
+      - name: Write dry-run summary
+        if: always()
+        shell: bash
+        run: |
+          {
+            echo '## Aruba Central PROD promotion dry run'
+            echo '- Central group: CX-ACCESS-PROD'
+            echo "- Selected commit: $SELECTED_SHA"
+            echo "- Operation: $SELECTED_OPERATION"
+            echo '- Mode: DRY RUN (no configuration PATCH requests)'
+            echo '- NONPROD successful-run eligibility: NOT YET IMPLEMENTED'
+            echo '- Postcheck: not applicable until live deployment'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload precheck baselines
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: prod-dry-run-baselines-${{ github.run_id }}
+          path: |
+            prod-template-baseline.json
+            prod-variables-baseline.json
+          if-no-files-found: ignore
+          retention-days: 7
