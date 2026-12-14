@@ -1,5 +1,5 @@
 devices:
-  CN44LM803H:
+  SG15KMY0N6:
     variables:
       _sys_serial: "SG15KMY0N6"
       _sys_lan_mac: "38:10:F0:51:8E:00"
