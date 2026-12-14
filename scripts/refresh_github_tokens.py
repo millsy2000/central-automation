@@ -44,6 +44,29 @@ def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--environment", choices=("nonprod", "prod"), required=True)
     args = parser.parse_args()
+
+    print("[DEBUG] Starting environment validation", flush=True)
+    
+    required = [
+        "GITHUB_REPOSITORY",
+        "GH_TOKEN",
+        "GITHUB_ENV",
+        "CENTRAL_BASE_URL",
+        "CENTRAL_CLIENT_ID",
+        "CENTRAL_CLIENT_SECRET",
+        "CENTRAL_ACCESS_TOKEN",
+        "CENTRAL_REFRESH_TOKEN"
+    ]
+    
+    for name in required:
+        value = os.environ.get(name)
+    
+        print(
+            f"[DEBUG] {name}: "
+            f"{'SET' if value else 'MISSING'}",
+            flush=True
+        )
+
     repository = os.environ.get("GITHUB_REPOSITORY", "")
     if not repository or "/" not in repository:
         raise RuntimeError("GITHUB_REPOSITORY is missing or invalid")
