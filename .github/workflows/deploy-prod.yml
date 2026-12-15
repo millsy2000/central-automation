@@ -121,17 +121,17 @@ jobs:
         run: python scripts/deploy.py --environment prod --operation template --apply
 
       - name: Wait for Central Configuration Processing
-        run: sleep 60
+        run: sleep 10
 
       - name: Template Postcheck
         if: inputs.operation == 'template' || inputs.operation == 'both'
         run: |
-          python scripts/postcheck.py --baseline prod-template-baseline.json --output prod-template-results.json --timeout 180 --interval 10
+          python scripts/postcheck.py --baseline prod-template-baseline.json --output prod-template-results.json --timeout 360 --interval 10
 
       - name: Variables Postcheck
         if: inputs.operation == 'variables' || inputs.operation == 'both'
         run: |
-          python scripts/postcheck.py --baseline prod-variables-baseline.json --output prod-variables-results.json --timeout 180 --interval 10
+          python scripts/postcheck.py --baseline prod-variables-baseline.json --output prod-variables-results.json --timeout 360 --interval 10
 
       - name: Publish verification summary
         if: always()

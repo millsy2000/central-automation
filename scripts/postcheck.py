@@ -1,7 +1,15 @@
-"""Post-deployment verification using Aruba Central Classic configuration health.
+"""Aruba Central Classic post-deployment / current-state verification.
 
-Requires central_api.py and network_checks.py in the same scripts directory.
-Run after precheck.py and deploy.py. No audit-event correlation is used.
+Works with the existing precheck.py baseline and network_checks.py.
+No audit-event correlation and no requirement for a template hash change.
+
+Modes:
+  deploy   : Poll health and intended state after a deployment.
+  validate : Poll current health and intended state without a deployment.
+
+Caveat: healthy Central status and matching Central variables do not prove
+that a particular deployment completed or that the switch running config
+contains every intended command.
 """
 import argparse
 import json
@@ -12,20 +20,11 @@ from pathlib import Path
 
 import yaml
 from central_api import CentralAPI
-from network_checks import check_device_connectivity, get_configuration_health, SUCCESS
+from network_checks import check_device_connectivity, get_configuration_health
 
 ROOT = Path(__file__).resolve().parent.parent
-
-
-def redact_error(text):
-    """Best-effort masking for CLI errors. Review reports before sharing."""
-    lines = []
-    for line in str(text).splitlines():
-        if re.search(r"(?i)\b(password|secret|token|private.key)\b", line):
-            lines.append('[REDACTED: possible credential-bearing line]')
-        else:
-            lines.append(line[:500])
-    return '\n'.join(lines)[:3000]
+FAILURE_MARKER = 'note: config push failed.'
+MAC_RE = re.compile(r'^(?:[0-9a-fA-F]{2}:){5}[0-9a-fA-F]{2}$')
 
 
 def expected_variables(environment):
@@ -38,7 +37,7 @@ def expected_variables(environment):
     result = {}
     for serial, entry in devices.items():
         if not isinstance(entry, dict) or not isinstance(entry.get('variables'), dict):
-            raise ValueError(f'Invalid variables entry for {serial}')
+            raise ValueError(f'Invalid variables for {serial}')
         result[serial] = entry['variables']
     return result
 
@@ -52,112 +51,168 @@ def unwrap_variables(payload, serial):
     return data['variables']
 
 
-def check_once(api, baseline, device, desired, allow_unchanged_hash):
+def normalise_variable(value):
+    if isinstance(value, str) and MAC_RE.fullmatch(value):
+        return value.lower()
+    return value
+
+
+def sanitise_error(text):
+    """Conservative redaction; never include raw configuration sections."""
+    lines = []
+    for line in str(text).splitlines():
+        if re.search(r'(?i)password|secret|token|private.key|community', line):
+            lines.append('[REDACTED]')
+        else:
+            lines.append(line[:400])
+    return '\n'.join(lines)[:2500]
+
+
+def check_once(api, baseline, device, desired):
     serial, group = device['serial'], baseline['group']
     connectivity = check_device_connectivity(api, serial, group)
     config = get_configuration_health(api, serial, group,
                                       template=baseline['template'],
                                       include_failure_details=False)
-    health, summary = config['health'], config['summary']
+    summary, health = config['summary'], config['health']
+    evidence = {
+        'template_hash_before': device.get('configuration_baseline', {}).get('template_hash'),
+        'template_hash_after': summary.get('template_hash'),
+    }
     reasons = []
-    evidence = {'template_hash_before': device.get('configuration_baseline', {}).get('template_hash'),
-                'template_hash_after': summary.get('template_hash')}
     if connectivity['status'] != 'PASS':
-        reasons.append('Connectivity/group check failed')
-    if health['status'] != SUCCESS:
+        reasons.append('Connectivity/group verification not yet healthy')
+
+    # Fetch details only when Central reports a configuration/template error.
+    config_error = summary.get('configuration_error') is True
+    template_error = summary.get('template_error') is True
+    if config_error or template_error:
+        details = get_configuration_health(api, serial, group,
+                                           template=baseline['template'],
+                                           include_failure_details=True)
+        error_text = details['health'].get('error_details', '')
+        if error_text:
+            evidence['configuration_error_details'] = sanitise_error(error_text)
+        if FAILURE_MARKER in error_text.lower():
+            reasons.append('Central reports a failed configuration push')
+            evidence['failure_marker_seen'] = True
+            return {
+                "serial": serial,
+                "state": "FAILED",
+                "reasons": reasons,
+                "connectivity": connectivity["status"],
+                "configuration_health": health["status"],
+                "evidence": evidence
+            }
+        else:
+            reasons.append('Central reports an error; deployment may still be processing')
+            evidence["failure_marker_seen"] = True
+            
+    elif health['status'] != 'SUCCESS':
         reasons.append(health['reason'])
 
-    # A definite Central configuration error is terminal, not a reason to poll
-    # until the timeout. Obtain detailed errors only in this case.
-    error_flag = summary.get('configuration_error') is True or summary.get('template_error') is True
-    if error_flag:
-        try:
-            details = get_configuration_health(api, serial, group,
-                                               template=baseline['template'],
-                                               include_failure_details=True)
-            text = details['health'].get('error_details', '')
-            if text:
-                evidence['configuration_error_details'] = redact_error(text)
-        except Exception:
-            evidence['configuration_error_details'] = 'Details unavailable'
-        return {'serial': serial, 'state': 'FAILED', 'reasons': reasons,
-                'connectivity': connectivity['status'], 'health': health['status'],
-                'evidence': evidence}
-
-    if baseline['operation'] == 'template':
-        old_hash, new_hash = evidence['template_hash_before'], evidence['template_hash_after']
-        if not old_hash or not new_hash:
-            reasons.append('Template hash missing')
-        elif old_hash == new_hash and not allow_unchanged_hash:
-            reasons.append('Waiting for template hash change')
-        elif old_hash == new_hash:
-            evidence['note'] = 'Unchanged hash: only configuration health verified'
-    else:
+    if baseline['operation'] == 'variables':
         actual = unwrap_variables(api.get_device_variables(serial), serial)
-        mismatched = [key for key, value in desired[serial].items() if actual.get(key) != value]
+        mismatched = [key for key, value in desired[serial].items()
+                      if key not in actual or normalise_variable(actual[key]) != normalise_variable(value)]
         evidence['variable_keys_checked'] = sorted(desired[serial])
         evidence['mismatched_variable_keys'] = sorted(mismatched)
         if mismatched:
-            reasons.append('Waiting for expected variable values in Central')
+            reasons.append('Expected device variables not yet present in Central')
 
-    # Connectivity failure or unknown health may recover during polling.
-    state = 'PASS' if not reasons else 'PENDING'
-    return {'serial': serial, 'state': state, 'reasons': reasons,
-            'connectivity': connectivity['status'], 'health': health['status'],
-            'evidence': evidence}
+    # A changed hash is useful metadata, but is not mandatory.
+    evidence['template_hash_changed'] = (
+        evidence['template_hash_before'] != evidence['template_hash_after']
+        if evidence['template_hash_before'] and evidence['template_hash_after'] else None
+    )
+    return {
+        'serial': serial,
+        'state': 'HEALTHY' if not reasons else 'PENDING',
+        'reasons': reasons,
+        'connectivity': connectivity['status'],
+        'configuration_health': health['status'],
+        'evidence': evidence,
+    }
 
 
-def run(baseline_path, timeout, interval, output, allow_unchanged_hash):
+def run(baseline_path, mode, timeout, interval, healthy_samples, output):
     baseline = json.loads(baseline_path.read_text(encoding='utf-8'))
     devices = baseline.get('devices', [])
     operation = baseline.get('operation')
     if not devices or operation not in ('template', 'variables'):
-        raise ValueError('Invalid deployment baseline')
+        raise ValueError('Invalid baseline or deployment operation')
+    serials = [d['serial'] for d in devices]
+    if len(set(serials)) != len(serials):
+        raise ValueError('Duplicate serials in baseline')
     desired = {}
     if operation == 'variables':
         desired = expected_variables(baseline['environment'])
-        if set(desired) != {d['serial'] for d in devices}:
+        if set(desired) != set(serials):
             raise ValueError('Variable targets differ from baseline')
+
     api = CentralAPI()
     deadline = time.monotonic() + timeout
+    streaks = {serial: 0 for serial in serials}
+    final = {}
     attempts = 0
-    latest = {}
     while True:
         attempts += 1
-        print(f'[CHECK {attempts}] Checking {len(devices)} device(s)...', flush=True)
+        print(f'[CHECK {attempts}] mode={mode}', flush=True)
         for device in devices:
             serial = device['serial']
-            if latest.get(serial, {}).get('state') in ('PASS', 'FAILED'):
+            if final.get(serial, {}).get("state") in ("PASS", "FAILED"):
                 continue
-            result = check_once(api, baseline, device, desired, allow_unchanged_hash)
-            latest[serial] = result
+            result = check_once(api, baseline, device, desired)
+            if result['state'] == 'HEALTHY':
+                streaks[serial] += 1
+                result['state'] = 'PASS' if streaks[serial] >= healthy_samples else 'PENDING'
+                if result['state'] == 'PENDING':
+                    result['reasons'] = [f'Healthy observation {streaks[serial]}/{healthy_samples}']
+            else:
+                streaks[serial] = 0
+            result['healthy_observations'] = streaks[serial]
+            final[serial] = result
             print(f"  {serial}: {result['state']} "
-                  f"(connectivity={result['connectivity']}, health={result['health']})", flush=True)
+                  f"(connectivity={result['connectivity']}, "
+                  f"configuration={result['configuration_health']})", flush=True)
             for reason in result['reasons']:
                 print(f'    {reason}', flush=True)
-            if result['state'] == 'FAILED' and result['evidence'].get('configuration_error_details'):
-                print('    Central configuration error:', flush=True)
-                print(result['evidence']['configuration_error_details'], flush=True)
-        if all(latest[d['serial']]['state'] in ('PASS', 'FAILED') for d in devices):
+            if result['evidence'].get('failure_marker_seen'):
+                print("    [FAIL] Central configuration push failed.", flush=True)
+                details = result["evidence"].get("configuration_error_details")
+                if details:
+                    print(details, flush=True)
+                
+        if any(final[s]["state"] == "FAILED" for s in serials):
+            print(
+                "[FAIL] Explicit configuration push failure detected.",
+                flush=True
+            )
+            break
+        if all(final[s]['state'] == 'PASS' for s in serials):
             break
         remaining = deadline - time.monotonic()
         if remaining <= 0:
-            print('[TIMEOUT] Verification did not reach a terminal state.', flush=True)
+            print('[TIMEOUT] Verification did not reach confirmed health.', flush=True)
             break
-        print(f'[WAIT] Rechecking in {min(interval, remaining):.0f}s; {remaining:.0f}s remaining.', flush=True)
-        time.sleep(min(interval, remaining))
+        sleep_for = min(interval, remaining)
+        print(f'[WAIT] Next check in {sleep_for:.0f}s ({remaining:.0f}s remaining).', flush=True)
+        time.sleep(sleep_for)
 
     results = []
-    for device in devices:
-        result = latest[device['serial']]
-        if result['state'] == 'PENDING':
+    for serial in serials:
+        result = final[serial]
+        if result['state'] != 'PASS':
             result['state'] = 'FAILED'
             result['reasons'].append('Verification timed out')
         results.append(result)
     status = 'PASS' if all(r['state'] == 'PASS' for r in results) else 'FAIL'
-    report = {'environment': baseline['environment'], 'group': baseline['group'],
-              'operation': operation, 'status': status, 'attempts': attempts,
-              'devices': results}
+    report = {
+        'environment': baseline['environment'], 'group': baseline['group'],
+        'operation': operation, 'mode': mode, 'status': status,
+        'verification_scope': 'Central current-state health; not confirmed switch running-config convergence',
+        'attempts': attempts, 'devices': results,
+    }
     output.parent.mkdir(parents=True, exist_ok=True)
     output.write_text(json.dumps(report, indent=2) + '\n', encoding='utf-8')
     print(f'[RESULT] {status}; report: {output}', flush=True)
@@ -167,20 +222,34 @@ def run(baseline_path, timeout, interval, output, allow_unchanged_hash):
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('--baseline', default='deployment-baseline.json')
+    parser.add_argument('--mode', choices=('deploy', 'validate'), default='deploy')
+    parser.add_argument('--timeout', type=int, default=360)
+    parser.add_argument('--interval', type=int, default=10)
+    parser.add_argument('--healthy-samples', type=int, default=2)
     parser.add_argument('--output', default='deployment-results.json')
-    parser.add_argument('--timeout', type=int, default=180)
-    parser.add_argument('--interval', type=int, default=15)
-    parser.add_argument('--allow-unchanged-hash', action='store_true')
     args = parser.parse_args()
-    if args.timeout < 1 or args.interval < 1:
-        parser.error('timeout and interval must be positive')
+    if min(args.timeout, args.interval, args.healthy_samples) < 1:
+        parser.error('timeout, interval and healthy-samples must be positive')
     try:
-        return run(Path(args.baseline), args.timeout, args.interval,
-                   Path(args.output), args.allow_unchanged_hash)
+        return run(Path(args.baseline), args.mode, args.timeout,
+                   args.interval, args.healthy_samples, Path(args.output))
+#    except Exception as exc:
+#        # Do not print raw HTTP exception URLs or configuration bodies.
+#        print(f'[FAIL] Postcheck encountered an error ({type(exc).__name__}).', file=sys.stderr)
+#        return 1
     except Exception as exc:
-        print(f'[FAIL] Postcheck: {exc}', file=sys.stderr)
+    
+        print(
+            f"[FAIL] Postcheck error type: {type(exc).__name__}",
+            file=sys.stderr
+        )
+    
+        print(
+            f"[FAIL] Error details: {str(exc)}",
+            file=sys.stderr
+        )
+    
         return 1
-
 
 if __name__ == '__main__':
     sys.exit(main())

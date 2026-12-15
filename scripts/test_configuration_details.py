@@ -5,13 +5,13 @@ def main():
 
     central = CentralAPI()
 
-    serial = "CN44LM803H"
+    serial = "VN68M1100Z"
 
     print("Retrieving configuration summary...")
 
     result = central.get_device_configuration_details(
         serial,
-        details=False
+        details=True
     )
 
     print(f"Response type: {type(result).__name__}")
