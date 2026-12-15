@@ -9,5 +9,5 @@ devices:
       vsf_config: "vsf member 1 \n  type jl726b"
       description: "test description"
       description3: "test nonprod-description3"
-      description5: "test nonprod-description4"
+      description6: "test nonprod-description6"
       uplink_port: "1/1/48"
