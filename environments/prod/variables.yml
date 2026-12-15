@@ -9,4 +9,5 @@ devices:
       vsf_config: "vsf member 1\n  type r8q72a"
       description: "test description"
       description3: "test description3"
+      description4: "test prod-description4"
       uplink_port: "1/1/14"
