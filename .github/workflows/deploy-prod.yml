@@ -146,13 +146,15 @@ jobs:
             echo '- Postcheck: not applicable until live deployment'
           } >> "$GITHUB_STEP_SUMMARY"
 
-      - name: Upload precheck baselines
+      - name: Upload verification artifacts
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: prod-run-baselines-${{ github.run_id }}
+          name: central-prod-verification-${{ github.run_id }}
           path: |
             prod-template-baseline.json
             prod-variables-baseline.json
-          if-no-files-found: ignore
+            prod-template-results.json
+            prod-variables-results.json
+          if-no-files-found: warn
           retention-days: 7
