@@ -1,5 +1,5 @@
 devices:
-  SG15KMY0N6:
+  VN68M1100Z:
     variables:
       _sys_serial: "VN68M1100Z"
       _sys_lan_mac: "E8:1C:A5:82:EB:80"
