@@ -1,4 +1,4 @@
-name: Deploy Aruba Central Prod (Dry Run)
+name: Deploy Aruba Central Prod
 
 on:
   workflow_dispatch:
@@ -17,7 +17,7 @@ on:
           - variables
           - both
       confirmation:
-        description: 'Type DEPLOY-PROD to confirm dry-run promotion'
+        description: 'Type DEPLOY-PROD to confirm promotion'
         required: true
         type: string
 
@@ -29,8 +29,8 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  dry-run:
-    name: Production promotion dry run
+  deploy:
+    name: Production promotion
     if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     environment: prod
@@ -107,25 +107,27 @@ jobs:
         if: inputs.operation == 'variables' || inputs.operation == 'both'
         run: python scripts/precheck.py --environment prod --operation variables --output prod-variables-baseline.json
 
-      # Intentionally dry-run only. Keep variables before template for combined changes.
-      - name: Production variables dry run
+      # Keep variables before template for combined changes.
+      - name: Production variables deploy
         if: inputs.operation == 'variables' || inputs.operation == 'both'
-        run: python scripts/deploy.py --environment prod --operation variables
+        run: python scripts/deploy.py --environment prod --operation variables --apply
 
-      - name: Production template dry run
+      - name: Production template deploy
         if: inputs.operation == 'template' || inputs.operation == 'both'
-        run: python scripts/deploy.py --environment prod --operation template
+        run: python scripts/deploy.py --environment prod --operation template --apply
 
-      - name: Write dry-run summary
+      - name: Wait for Central Configuration Processing
+        run: sleep 30
+
+      - name: Publish verification summary
         if: always()
         shell: bash
         run: |
           {
-            echo '## Aruba Central PROD promotion dry run'
+            echo '## Aruba Central PROD promotion'
             echo '- Central group: CX-ACCESS-PROD'
             echo "- Selected commit: $SELECTED_SHA"
             echo "- Operation: $SELECTED_OPERATION"
-            echo '- Mode: DRY RUN (no configuration PATCH requests)'
             echo '- NONPROD successful-run eligibility: NOT YET IMPLEMENTED'
             echo '- Postcheck: not applicable until live deployment'
           } >> "$GITHUB_STEP_SUMMARY"
@@ -134,7 +136,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: prod-dry-run-baselines-${{ github.run_id }}
+          name: prod-run-baselines-${{ github.run_id }}
           path: |
             prod-template-baseline.json
             prod-variables-baseline.json
