@@ -127,7 +127,7 @@ jobs:
         if: inputs.operation == 'template' || inputs.operation == 'both'
         run: |
           python scripts/postcheck.py --baseline prod-template-baseline.json --output prod-template-results.json --timeout 180 --interval 10
-      
+
       - name: Variables Postcheck
         if: inputs.operation == 'variables' || inputs.operation == 'both'
         run: |

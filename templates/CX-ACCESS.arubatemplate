@@ -50,7 +50,7 @@ interface 1/1/4
     no routing
     vlan access 1
 
-interface 1/1/48
+interface %uplink_port%
     description Uplink
     no shutdown
     no routing
