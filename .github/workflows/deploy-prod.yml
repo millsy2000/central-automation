@@ -121,7 +121,7 @@ jobs:
         run: python scripts/deploy.py --environment prod --operation template --apply
 
       - name: Wait for Central Configuration Processing
-        run: sleep 30
+        run: sleep 60
 
       - name: Template Postcheck
         if: inputs.operation == 'template' || inputs.operation == 'both'
