@@ -56,6 +56,12 @@ interface 1/1/5
     no routing
     vlan access 1
 
+interface 1/1/6
+    description %description3%
+    no shutdown
+    no routing
+    vlan access 1
+
 interface %uplink_port%
     description Uplink
     no shutdown
