@@ -1,6 +1,7 @@
 import argparse
 import sys
 from pathlib import Path
+import os
 
 import yaml
 
@@ -122,10 +123,10 @@ def main():
 
     # Initial deployment safeguard
     if args.environment == "prod" and args.apply:
-        raise RuntimeError(
-            "Production deployment is disabled "
-            "during initial development"
-        )
+        if os.getenv("CENTRAL_PROD_APPROVED") != "true":
+            raise RuntimeError(
+                "Production deployment is not authorised"
+            )
 
     inventory_path = (
         BASE_DIR
