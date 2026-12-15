@@ -18,6 +18,7 @@ ntp server pool.ntp.org minpoll 4 maxpoll 4 iburst
 spanning-tree
 
 vlan 1
+vvlan 2
 
 interface mgmt
     no shutdown
