@@ -110,10 +110,14 @@ jobs:
       # Keep variables before template for combined changes.
       - name: Production variables deploy
         if: inputs.operation == 'variables' || inputs.operation == 'both'
+        env:
+          CENTRAL_PROD_APPROVED: 'true'
         run: python scripts/deploy.py --environment prod --operation variables --apply
 
       - name: Production template deploy
         if: inputs.operation == 'template' || inputs.operation == 'both'
+        env:
+          CENTRAL_PROD_APPROVED: 'true'
         run: python scripts/deploy.py --environment prod --operation template --apply
 
       - name: Wait for Central Configuration Processing
