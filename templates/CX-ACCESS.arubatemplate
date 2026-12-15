@@ -57,7 +57,7 @@ interface 1/1/5
     vlan access 1
 
 interface 1/1/6
-    description %description4%
+    description %description5%
     no shutdown
     no routing
     vlan access 1
