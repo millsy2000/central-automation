@@ -10,5 +10,5 @@ template:
   model: ALL
 
 devices: 
-  - name: DAFF-VSF-Access
-    serial: SG15KMY0N6
+  - name: ACCESS-SWITCH-1
+    serial: VN68M1100Z

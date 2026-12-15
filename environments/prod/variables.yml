@@ -1,11 +1,11 @@
 devices:
-  SG15KMY0N6:
+  VN68M1100Z:
     variables:
-      _sys_serial: "SG15KMY0N6"
-      _sys_lan_mac: "38:10:F0:51:8E:00"
-      _sys_hostname: "HOME-6200"
+      _sys_serial: "VN68M1100Z"
+      _sys_lan_mac: "E8:1C:A5:82:EB:80"
+      _sys_hostname: "ACCESS-SWITCH-1"
       admin_pwd: "Password123" 
       _a_timezone: "australia/canberra"
-      vsf_config: "vsf split-detect mgmt\n vsf secondary-member 2\n vsf member 1 \n    type jl659a\n    link 1 1/1/50\n    link 2 1/1/49\nvsf member 2 \n    type jl664a\n    link 1 2/1/26\n    link 2 2/1/25"
+      vsf_config: "vsf member 1\n  type r8q72a"
       description: "test description"
       description3: "test description3"
