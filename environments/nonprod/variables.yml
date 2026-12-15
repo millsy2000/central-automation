@@ -9,3 +9,4 @@ devices:
       vsf_config: "vsf member 1 \n  type jl726b"
       description: "test description"
       description3: "test description3"
+      uplink_port: "1/1/48"
