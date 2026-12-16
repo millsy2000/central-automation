@@ -21,5 +21,5 @@ devices:
       vsf_config: "vsf member 1\n  type jl663a"
       description: "test description"
       description3: "test prod-description3"
-      description6: "switch2 test prod-description6"
+      description6: "sw2 test prod-description6"
       uplink_port: "1/1/48"
