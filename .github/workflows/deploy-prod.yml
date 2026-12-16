@@ -4,20 +4,12 @@ on:
   workflow_dispatch:
     inputs:
       commit_sha:
-        description: 'Full 40-character Git commit SHA to promote'
-        required: true
+        description: 'Full 40-character approved commit SHA (Optional)'
+        required: false
+        default: ''
         type: string
-      operation:
-        description: 'Deployment operation'
-        required: true
-        default: both
-        type: choice
-        options:
-          - template
-          - variables
-          - both
       confirmation:
-        description: 'Type DEPLOY-PROD to confirm promotion'
+        description: 'Type DEPLOY-PROD to confirm production deployment'
         required: true
         type: string
 
@@ -30,57 +22,52 @@ concurrency:
 
 jobs:
   deploy:
-    name: Production promotion
     if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     environment: prod
-    timeout-minutes: 15
+    timeout-minutes: 35
     env:
       CENTRAL_BASE_URL: ${{ secrets.CENTRAL_BASE_URL }}
       CENTRAL_CLIENT_ID: ${{ secrets.CENTRAL_CLIENT_ID }}
       CENTRAL_CLIENT_SECRET: ${{ secrets.CENTRAL_CLIENT_SECRET }}
       CENTRAL_ACCESS_TOKEN: ${{ secrets.CENTRAL_ACCESS_TOKEN }}
       CENTRAL_REFRESH_TOKEN: ${{ secrets.CENTRAL_REFRESH_TOKEN }}
-      SELECTED_SHA: ${{ inputs.commit_sha }}
-      SELECTED_OPERATION: ${{ inputs.operation }}
+      LAST_DEPLOYED_SHA: ${{ vars.LAST_DEPLOYED_SHA }}
+      TARGET_SHA: ${{ inputs.commit_sha || github.sha }}
       CONFIRMATION: ${{ inputs.confirmation }}
+
     steps:
-      - name: Validate manual confirmation and commit input
+      - name: Validate manual confirmation and SHA format
         shell: bash
         run: |
           set -euo pipefail
-          if [[ "$CONFIRMATION" != 'DEPLOY-PROD' ]]; then
-            echo 'Confirmation must be DEPLOY-PROD.' >&2
-            exit 1
-          fi
-          if [[ ! "$SELECTED_SHA" =~ ^[0-9a-fA-F]{40}$ ]]; then
-            echo 'A full 40-character hexadecimal commit SHA is required.' >&2
-            exit 1
-          fi
-          echo 'Manual confirmation and commit SHA format validated.'
+          [[ "$CONFIRMATION" == 'DEPLOY-PROD' ]] || { echo 'Confirmation rejected'; exit 1; }
+          [[ "$TARGET_SHA" =~ ^[0-9a-fA-F]{40}$ ]] || { echo 'Full 40-character target SHA required'; exit 1; }
+          [[ "$LAST_DEPLOYED_SHA" =~ ^[0-9a-fA-F]{40}$ ]] || { echo 'LAST_DEPLOYED_SHA must be initialised to a verified production release'; exit 1; }
 
-      - name: Checkout repository at main for promotion verification
+      - name: Checkout main for commit validation
         uses: actions/checkout@v4
         with:
           fetch-depth: 0
           persist-credentials: false
 
-      - name: Validate selected commit belongs to main
+      - name: Validate commit ancestry and promotion direction
         shell: bash
         run: |
           set -euo pipefail
-          git cat-file -e "${SELECTED_SHA}^{commit}"
-          git merge-base --is-ancestor "$SELECTED_SHA" "${GITHUB_SHA}" || {
-            echo 'Selected commit is not reachable from the workflow main revision.' >&2
-            exit 1
-          }
-          echo "Selected commit: $SELECTED_SHA"
-          echo 'NOTE: Successful NONPROD deployment eligibility is not yet checked.'
+          git cat-file -e "${TARGET_SHA}^{commit}"
+          git cat-file -e "${LAST_DEPLOYED_SHA}^{commit}"
+          git merge-base --is-ancestor "$TARGET_SHA" "$GITHUB_SHA" || { echo 'Target is not on main history'; exit 1; }
+          git merge-base --is-ancestor "$LAST_DEPLOYED_SHA" "$TARGET_SHA" || { echo 'Target is older than the last verified production commit'; exit 1; }
+          echo "Previous verified production commit: $LAST_DEPLOYED_SHA"
+          echo "Selected commit: $TARGET_SHA"
+          echo 'NOTE: Automated NONPROD deployment eligibility is not yet implemented.'
 
-      - name: Checkout selected promotion commit
+      - name: Checkout selected commit
         uses: actions/checkout@v4
         with:
-          ref: ${{ inputs.commit_sha }}
+          ref: ${{ inputs.commit_sha || github.sha }}
+          fetch-depth: 0
           persist-credentials: false
 
       - name: Set up Python
@@ -94,67 +81,129 @@ jobs:
       - name: Validate configuration
         run: python scripts/validate.py
 
-      - name: Refresh and persist production OAuth credentials
+      - name: Detect incremental production changes
+        id: changes
+        shell: bash
+        run: |
+          set -euo pipefail
+          if git diff --quiet "$LAST_DEPLOYED_SHA" "$TARGET_SHA" -- templates/; then
+            TEMPLATE_CHANGED=false
+          else
+            TEMPLATE_CHANGED=true
+          fi
+          SERIALS=$(python scripts/detect_changed_devices.py \
+            --environment prod \
+            --before "$LAST_DEPLOYED_SHA" \
+            --after "$TARGET_SHA")
+          if [[ "$SERIALS" == '[]' ]]; then
+            VARIABLES_CHANGED=false
+          else
+            VARIABLES_CHANGED=true
+          fi
+          echo "template=$TEMPLATE_CHANGED" >> "$GITHUB_OUTPUT"
+          echo "variables=$VARIABLES_CHANGED" >> "$GITHUB_OUTPUT"
+          echo "serials=$SERIALS" >> "$GITHUB_OUTPUT"
+          echo "Template changed: $TEMPLATE_CHANGED"
+          echo "Variables changed: $VARIABLES_CHANGED"
+          echo "Target devices: $SERIALS"
+
+      - name: Refresh and persist production OAuth tokens
+        if: steps.changes.outputs.template == 'true' || steps.changes.outputs.variables == 'true'
         env:
           GH_TOKEN: ${{ secrets.GH_SECRETS_TOKEN }}
         run: python scripts/refresh_github_tokens.py --environment prod
 
-      - name: Production template precheck
-        if: inputs.operation == 'template' || inputs.operation == 'both'
+      - name: Template precheck
+        if: steps.changes.outputs.template == 'true'
         run: python scripts/precheck.py --environment prod --operation template --output prod-template-baseline.json
 
-      - name: Production variables precheck
-        if: inputs.operation == 'variables' || inputs.operation == 'both'
-        run: python scripts/precheck.py --environment prod --operation variables --output prod-variables-baseline.json
+      - name: Variable precheck for changed devices
+        if: steps.changes.outputs.variables == 'true'
+        shell: bash
+        env:
+          SERIALS_JSON: ${{ steps.changes.outputs.serials }}
+        run: |
+          set -euo pipefail
+          mapfile -t SERIALS < <(python -c 'import json,os; print("\n".join(json.loads(os.environ["SERIALS_JSON"])))')
+          (( ${#SERIALS[@]} > 0 )) || { echo 'No variable devices selected'; exit 1; }
+          python scripts/precheck.py --environment prod --operation variables --serial "${SERIALS[@]}" --output prod-variables-baseline.json
 
-      # Keep variables before template for combined changes.
-      - name: Production variables deploy
-        if: inputs.operation == 'variables' || inputs.operation == 'both'
+      - name: Deploy changed production variables
+        if: steps.changes.outputs.variables == 'true'
+        shell: bash
         env:
           CENTRAL_PROD_APPROVED: 'true'
-        run: python scripts/deploy.py --environment prod --operation variables --apply
+          SERIALS_JSON: ${{ steps.changes.outputs.serials }}
+        run: |
+          set -euo pipefail
+          mapfile -t SERIALS < <(python -c 'import json,os; print("\n".join(json.loads(os.environ["SERIALS_JSON"])))')
+          (( ${#SERIALS[@]} > 0 )) || { echo 'No variable devices selected'; exit 1; }
+          python scripts/deploy.py --environment prod --operation variables --serial "${SERIALS[@]}" --apply
 
-      - name: Production template deploy
-        if: inputs.operation == 'template' || inputs.operation == 'both'
+      - name: Deploy production template
+        if: steps.changes.outputs.template == 'true'
         env:
           CENTRAL_PROD_APPROVED: 'true'
         run: python scripts/deploy.py --environment prod --operation template --apply
 
-      - name: Wait for Central Configuration Processing
-        run: sleep 5
+      - name: Template postcheck
+        if: steps.changes.outputs.template == 'true'
+        run: python scripts/postcheck.py --baseline prod-template-baseline.json --mode deploy --output prod-template-results.json --timeout 360 --interval 10
 
-      - name: Template Postcheck
-        if: inputs.operation == 'template' || inputs.operation == 'both'
-        run: |
-          python scripts/postcheck.py --baseline prod-template-baseline.json --output prod-template-results.json --timeout 360 --interval 10
+      - name: Variable postcheck
+        if: steps.changes.outputs.variables == 'true'
+        run: python scripts/postcheck.py --baseline prod-variables-baseline.json --mode deploy --output prod-variables-results.json --timeout 360 --interval 10
 
-      - name: Variables Postcheck
-        if: inputs.operation == 'variables' || inputs.operation == 'both'
-        run: |
-          python scripts/postcheck.py --baseline prod-variables-baseline.json --output prod-variables-results.json --timeout 360 --interval 10
-
-      - name: Publish verification summary
-        if: always()
+      - name: Record last fully verified production commit
+        if: success() && (steps.changes.outputs.template == 'true' || steps.changes.outputs.variables == 'true')
+        env:
+          GH_TOKEN: ${{ secrets.GH_SECRETS_TOKEN }}
+          GH_REPO: ${{ github.repository }}
         shell: bash
         run: |
+          set -euo pipefail
+          printf '%s' "$TARGET_SHA" | gh variable set LAST_DEPLOYED_SHA --env prod
+          echo "Recorded verified production commit: $TARGET_SHA"
+
+      - name: Publish production summary
+        if: always()
+        shell: bash
+        env:
+          TARGET_SERIALS: ${{ steps.changes.outputs.serials }}
+          TEMPLATE_CHANGED: ${{ steps.changes.outputs.template }}
+          VARIABLES_CHANGED: ${{ steps.changes.outputs.variables }}
+        run: |
           {
-            echo '## Aruba Central PROD promotion'
-            echo '- Central group: CX-ACCESS-PROD'
-            echo "- Selected commit: $SELECTED_SHA"
-            echo "- Operation: $SELECTED_OPERATION"
-            echo '- NONPROD successful-run eligibility: NOT YET IMPLEMENTED'
-            echo '- Postcheck: not applicable until live deployment'
+            echo '## Aruba Central PROD deployment'
+            echo "- Previous verified SHA: $LAST_DEPLOYED_SHA"
+            echo "- Selected SHA: $TARGET_SHA"
+            echo "- Template changed: $TEMPLATE_CHANGED"
+            echo "- Variables changed: $VARIABLES_CHANGED"
+            echo "- Selected variable devices: $TARGET_SERIALS"
+            echo '- NONPROD eligibility verification: not yet implemented'
           } >> "$GITHUB_STEP_SUMMARY"
+          for f in prod-template-results.json prod-variables-results.json; do
+            if [[ -f "$f" ]]; then
+              python - "$f" >> "$GITHUB_STEP_SUMMARY" <<'PY'
+          import json,sys
+          with open(sys.argv[1], encoding='utf-8') as stream:
+              report = json.load(stream)
+          print(f"- {report['operation']}: **{report['status']}**")
+          for device in report['devices']:
+              print(f"  - {device['serial']}: {device['state']}")
+          PY
+            fi
+          done
 
       - name: Upload verification artifacts
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: central-prod-verification-${{ github.run_id }}
+          name: prod-verification-${{ github.run_id }}
           path: |
             prod-template-baseline.json
-            prod-variables-baseline.json
             prod-template-results.json
+            prod-variables-baseline.json
             prod-variables-results.json
           if-no-files-found: warn
           retention-days: 7
