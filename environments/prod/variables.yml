@@ -11,3 +11,15 @@ devices:
       description3: "test prod-description3"
       description6: "test prod-description6"
       uplink_port: "1/1/14"
+  SG11KN200Z:
+    variables:
+      _sys_serial: "SG11KN200Z"
+      _sys_lan_mac: "8c:85:c1:55:3c:80"
+      _sys_hostname: "ACCESS-SWITCH-2"
+      admin_pwd: "Password123" 
+      _a_timezone: "australia/canberra"
+      vsf_config: "vsf member 1\n  type jl663a"
+      description: "test description"
+      description3: "test prod-description3"
+      description6: "test prod-description6"
+      uplink_port: "1/1/48"

@@ -1,0 +1,183 @@
+name: Onboard Aruba CX Device
+
+on:
+  workflow_dispatch:
+    inputs:
+      environment:
+        description: Target environment
+        required: true
+        type: choice
+        options:
+          - prod
+      commit_sha:
+        description: Full 40-character commit SHA on main
+        required: true
+        type: string
+      serials:
+        description: Space-separated serial numbers already assigned to target Central group
+        required: true
+        type: string
+      confirmation:
+        description: Type ONBOARD to authorise device-variable updates
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+# Serialize with deploy-nonprod.yml and deploy-prod.yml for the same environment.
+concurrency:
+  group: central-${{ inputs.environment }}
+  cancel-in-progress: false
+
+jobs:
+  onboard:
+    name: Onboard selected devices
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    environment: ${{ inputs.environment }}
+    timeout-minutes: 30
+    env:
+      CENTRAL_BASE_URL: ${{ secrets.CENTRAL_BASE_URL }}
+      CENTRAL_CLIENT_ID: ${{ secrets.CENTRAL_CLIENT_ID }}
+      CENTRAL_CLIENT_SECRET: ${{ secrets.CENTRAL_CLIENT_SECRET }}
+      CENTRAL_ACCESS_TOKEN: ${{ secrets.CENTRAL_ACCESS_TOKEN }}
+      CENTRAL_REFRESH_TOKEN: ${{ secrets.CENTRAL_REFRESH_TOKEN }}
+      TARGET_ENV: ${{ inputs.environment }}
+      TARGET_SHA: ${{ inputs.commit_sha }}
+      TARGET_SERIALS: ${{ inputs.serials }}
+      CONFIRMATION: ${{ inputs.confirmation }}
+
+    steps:
+      - name: Validate manual confirmation and inputs
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$CONFIRMATION" == 'ONBOARD' ]] || { echo 'Confirmation must be ONBOARD'; exit 1; }
+          [[ "$TARGET_SHA" =~ ^[0-9a-fA-F]{40}$ ]] || { echo 'Full 40-character SHA required'; exit 1; }
+          read -r -a SERIALS <<< "$TARGET_SERIALS"
+          (( ${#SERIALS[@]} > 0 )) || { echo 'No device serials specified'; exit 1; }
+          for serial in "${SERIALS[@]}"; do
+            [[ "$serial" =~ ^[A-Za-z0-9-]+$ ]] || { echo 'Invalid serial format'; exit 1; }
+          done
+          if [[ -n $(printf '%s\n' "${SERIALS[@]}" | sort | uniq -d) ]]; then
+            echo 'Duplicate serials are not allowed'; exit 1
+          fi
+          echo 'Inputs accepted. Group assignment must already be completed in Central.'
+
+      - name: Checkout main for commit ancestry validation
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Confirm selected commit is on main
+        shell: bash
+        run: |
+          set -euo pipefail
+          git cat-file -e "${TARGET_SHA}^{commit}"
+          git merge-base --is-ancestor "$TARGET_SHA" "$GITHUB_SHA" || {
+            echo 'Selected commit is not an ancestor of main'; exit 1;
+          }
+
+      - name: Checkout selected commit
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.commit_sha }}
+          persist-credentials: false
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Install dependencies
+        run: python -m pip install -r requirements.txt
+
+      - name: Validate repository configuration
+        run: python scripts/validate.py
+
+      - name: Refresh and persist Central OAuth credentials
+        env:
+          GH_TOKEN: ${{ secrets.GH_SECRETS_TOKEN }}
+        run: python scripts/refresh_github_tokens.py --environment "$TARGET_ENV"
+
+      - name: Precheck selected devices
+        shell: bash
+        run: |
+          set -euo pipefail
+          read -r -a SERIALS <<< "$TARGET_SERIALS"
+          python scripts/precheck.py \
+            --environment "$TARGET_ENV" \
+            --operation variables \
+            --serial "${SERIALS[@]}" \
+            --output onboarding-baseline.json
+
+      - name: Deploy variables to selected devices
+        shell: bash
+        env:
+          CENTRAL_PROD_APPROVED: 'true'
+        run: |
+          set -euo pipefail
+          read -r -a SERIALS <<< "$TARGET_SERIALS"
+          python scripts/deploy.py \
+            --environment "$TARGET_ENV" \
+            --operation variables \
+            --serial "${SERIALS[@]}" \
+            --apply
+
+      - name: Verify onboarding configuration health
+        run: |
+          python scripts/postcheck.py \
+            --baseline onboarding-baseline.json \
+            --mode deploy \
+            --output onboarding-results.json \
+            --timeout 360 \
+            --interval 10
+
+      - name: Simulate CMDB Inventory Update
+        shell: bash
+        run: |
+          set -euo pipefail
+      
+          read -r -a SERIALS <<< "$TARGET_SERIALS"
+      
+          python scripts/cmdb_export.py \
+            --serial "${SERIALS[@]}" \
+            --commit "$TARGET_SHA" \
+            --output cmdb-onboarding.json
+
+      - name: Publish onboarding summary
+        if: always()
+        shell: bash
+        run: |
+          {
+            echo '## Aruba CX onboarding'
+            echo "- Environment: $TARGET_ENV"
+            echo "- Commit: $TARGET_SHA"
+            echo "- Selected serials: $TARGET_SERIALS"
+            echo '- Group assignment: performed separately before this workflow'
+            echo '- Operation: device variable PATCH only'
+          } >> "$GITHUB_STEP_SUMMARY"
+          if [[ -f onboarding-results.json ]]; then
+            python - <<'PY' >> "$GITHUB_STEP_SUMMARY"
+          import json
+          with open('onboarding-results.json', encoding='utf-8') as f:
+              report = json.load(f)
+          print(f"- Verification: **{report['status']}**")
+          for device in report['devices']:
+              print(f"  - {device['serial']}: {device['state']}")
+          PY
+          fi
+
+      - name: Upload onboarding evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: onboarding-${{ inputs.environment }}-${{ github.run_id }}
+          path: |
+            onboarding-baseline.json
+            onboarding-results.json
+            cmdb-onboarding.json
+          if-no-files-found: warn
+          retention-days: 7
