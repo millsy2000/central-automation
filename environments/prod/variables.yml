@@ -24,4 +24,4 @@ devices:
       description3: "test prod-description3"
       description4: "switch2 des4"
       description6: "sw2 test prod-description6"
-      uplink_port: "1/1/488"
+      uplink_port: "1/1/48"
