@@ -7,7 +7,7 @@ devices:
       admin_pwd: "Password123" 
       _a_timezone: "australia/canberra"
       vsf_config: "vsf member 1 \n  type jl726b"
-      description: "test description"
+      description: "test description1"
       description3: "test nonprod-description3"
       description6: "test nonprod-description6"
       uplink_port: "1/1/48"
