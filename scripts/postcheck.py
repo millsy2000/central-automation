@@ -141,9 +141,26 @@ def run(baseline_path, mode, timeout, interval, healthy_samples, output):
     if not devices or baseline.get("operation") not in ("template", "variables"):
         raise ValueError("Invalid baseline")
     serials = [d["serial"] for d in devices]
-    desired = expected_variables(baseline["environment"]) if baseline["operation"] == "variables" else {}
-    if desired and set(desired) != set(serials):
-        raise ValueError("Variable targets differ from baseline")
+
+    desired = {}
+    
+    if baseline["operation"] == "variables":
+    
+        all_variables = expected_variables(baseline["environment"])
+
+        # Ensure every selected device has variables defined
+        missing = set(serials) - set(all_variables)
+        if missing:
+            raise ValueError(
+                f"Baseline devices missing from variables.yml: "
+                f"{sorted(missing)}"
+            )
+
+        # Only compare devices selected during precheck
+        desired = {
+            serial: all_variables[serial]
+            for serial in serials
+        }
 
     api = CentralAPI()
     deadline = time.monotonic() + timeout
