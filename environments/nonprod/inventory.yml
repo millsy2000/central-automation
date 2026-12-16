@@ -13,4 +13,4 @@ devices:
   - name: HOME_6200
     serial: CN44LM803H
   - name: dummy
-  - serial: CN44LM803B
+    serial: CN44LM803B
