@@ -9,7 +9,7 @@ on:
   workflow_dispatch:
     inputs:
       operation:
-        description: Deployment operation
+        description: 'Deployment operation'
         required: true
         default: both
         type: choice
@@ -18,7 +18,6 @@ on:
 permissions:
   contents: read
 
-# Use the SAME group in any other workflow that refreshes the nonprod token pair.
 concurrency:
   group: central-nonprod
   cancel-in-progress: false
@@ -28,118 +27,138 @@ jobs:
     if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     environment: nonprod
-    timeout-minutes: 20
+    timeout-minutes: 30
     env:
       CENTRAL_BASE_URL: ${{ secrets.CENTRAL_BASE_URL }}
       CENTRAL_CLIENT_ID: ${{ secrets.CENTRAL_CLIENT_ID }}
       CENTRAL_CLIENT_SECRET: ${{ secrets.CENTRAL_CLIENT_SECRET }}
       CENTRAL_ACCESS_TOKEN: ${{ secrets.CENTRAL_ACCESS_TOKEN }}
       CENTRAL_REFRESH_TOKEN: ${{ secrets.CENTRAL_REFRESH_TOKEN }}
-
     steps:
-      - name: Checkout repository
+      - name: Checkout
         uses: actions/checkout@v4
         with:
           fetch-depth: 0
           persist-credentials: false
-
-      - name: Set up Python
+      - name: Setup Python
         uses: actions/setup-python@v5
         with:
           python-version: '3.12'
-
       - name: Install dependencies
         run: python -m pip install -r requirements.txt
-
       - name: Validate configuration
         run: python scripts/validate.py
 
-      - name: Detect changed files
+      - name: Detect template and device-variable changes
         id: changes
         shell: bash
         env:
           EVENT_NAME: ${{ github.event_name }}
           BEFORE_SHA: ${{ github.event.before }}
-          CURRENT_SHA: ${{ github.sha }}
-          MANUAL_OPERATION: ${{ inputs.operation }}
+          AFTER_SHA: ${{ github.sha }}
+          OPERATION: ${{ inputs.operation }}
         run: |
           set -euo pipefail
-          TEMPLATE_CHANGED=false
-          VARIABLES_CHANGED=false
-          if [[ "$EVENT_NAME" == "workflow_dispatch" ]]; then
-            case "$MANUAL_OPERATION" in
-              template) TEMPLATE_CHANGED=true ;;
-              variables) VARIABLES_CHANGED=true ;;
-              both) TEMPLATE_CHANGED=true; VARIABLES_CHANGED=true ;;
-              *) echo 'Invalid operation'; exit 1 ;;
+          TEMPLATE=false
+          VARIABLES=false
+          SERIALS='[]'
+          if [[ "$EVENT_NAME" == 'workflow_dispatch' ]]; then
+            case "$OPERATION" in
+              template) TEMPLATE=true ;;
+              variables) VARIABLES=true ;;
+              both) TEMPLATE=true; VARIABLES=true ;;
+              *) exit 1 ;;
             esac
+            # Manual run intentionally targets every device in variables.yml.
+            if [[ "$VARIABLES" == true ]]; then
+              SERIALS=$(python - <<'PY'
+          import json, yaml
+          with open('environments/nonprod/variables.yml', encoding='utf-8') as f:
+              data = yaml.safe_load(f) or {}
+          print(json.dumps(sorted((data.get('devices') or {}).keys())))
+          PY
+              )
+            fi
           else
             if [[ "$BEFORE_SHA" =~ ^0+$ ]]; then
-              TEMPLATE_CHANGED=true
-              VARIABLES_CHANGED=true
-            else
-              git diff --name-only "$BEFORE_SHA" "$CURRENT_SHA" > changed-files.txt
-              if grep -q '^templates/' changed-files.txt; then TEMPLATE_CHANGED=true; fi
-              if grep -q '^environments/nonprod/' changed-files.txt; then VARIABLES_CHANGED=true; fi
+              echo 'First push: require manual selection rather than guessing affected devices.' >&2
+              exit 1
+            fi
+            git diff --name-only "$BEFORE_SHA" "$AFTER_SHA" > changed-files.txt
+            if grep -q '^templates/' changed-files.txt; then TEMPLATE=true; fi
+            if grep -q '^environments/nonprod/variables.yml$' changed-files.txt; then
+              SERIALS=$(python scripts/detect_changed_devices.py --environment nonprod --before "$BEFORE_SHA" --after "$AFTER_SHA")
+              if [[ "$SERIALS" != '[]' ]]; then VARIABLES=true; fi
             fi
           fi
-          echo "template=$TEMPLATE_CHANGED" >> "$GITHUB_OUTPUT"
-          echo "variables=$VARIABLES_CHANGED" >> "$GITHUB_OUTPUT"
-          echo "Template selected: $TEMPLATE_CHANGED"
-          echo "Variables selected: $VARIABLES_CHANGED"
+          echo "template=$TEMPLATE" >> "$GITHUB_OUTPUT"
+          echo "variables=$VARIABLES" >> "$GITHUB_OUTPUT"
+          echo "serials=$SERIALS" >> "$GITHUB_OUTPUT"
+          echo "Template selected: $TEMPLATE"
+          echo "Variables selected: $VARIABLES"
+          echo "Target serials: $SERIALS"
 
-      - name: Refresh and persist Central OAuth tokens
+      - name: Refresh Central OAuth credentials
         if: steps.changes.outputs.template == 'true' || steps.changes.outputs.variables == 'true'
         env:
           GH_TOKEN: ${{ secrets.GH_SECRETS_TOKEN }}
         run: python scripts/refresh_github_tokens.py --environment nonprod
 
-      # Each operation has its own baseline, taken immediately before that operation.
-      - name: Variables precheck
-        if: steps.changes.outputs.variables == 'true'
-        run: python scripts/precheck.py --environment nonprod --operation variables --output variables-baseline.json
-
       - name: Template precheck
         if: steps.changes.outputs.template == 'true'
         run: python scripts/precheck.py --environment nonprod --operation template --output template-baseline.json
 
-      - name: Deploy variables
+      - name: Variable precheck (changed devices only)
         if: steps.changes.outputs.variables == 'true'
-        run: python scripts/deploy.py --environment nonprod --operation variables --apply
+        shell: bash
+        env:
+          SERIALS_JSON: ${{ steps.changes.outputs.serials }}
+        run: |
+          set -euo pipefail
+          mapfile -t SERIALS < <(python -c 'import json,os; print("\n".join(json.loads(os.environ["SERIALS_JSON"])))')
+          if (( ${#SERIALS[@]} == 0 )); then exit 1; fi
+          python scripts/precheck.py --environment nonprod --operation variables --serial "${SERIALS[@]}" --output variables-baseline.json
+
+      - name: Deploy changed device variables
+        if: steps.changes.outputs.variables == 'true'
+        shell: bash
+        env:
+          SERIALS_JSON: ${{ steps.changes.outputs.serials }}
+        run: |
+          set -euo pipefail
+          mapfile -t SERIALS < <(python -c 'import json,os; print("\n".join(json.loads(os.environ["SERIALS_JSON"])))')
+          if (( ${#SERIALS[@]} == 0 )); then exit 1; fi
+          python scripts/deploy.py --environment nonprod --operation variables --serial "${SERIALS[@]}" --apply
 
       - name: Deploy template
         if: steps.changes.outputs.template == 'true'
         run: python scripts/deploy.py --environment nonprod --operation template --apply
 
-      - name: Wait for Template Configuration Processing
-        run: |
-          echo "Waiting 5 seconds for Central configuration processing..."
-          sleep 5
-
       - name: Template postcheck
         if: steps.changes.outputs.template == 'true'
-        run: python scripts/postcheck.py --baseline template-baseline.json --output template-results.json --timeout 360 --interval 10
+        run: python scripts/postcheck.py --baseline template-baseline.json --mode deploy --output template-results.json --timeout 360 --interval 10
 
-      - name: Variables postcheck
+      - name: Variable postcheck
         if: steps.changes.outputs.variables == 'true'
-        run: python scripts/postcheck.py --baseline variables-baseline.json --output variables-results.json --timeout 360 --interval 10
+        run: python scripts/postcheck.py --baseline variables-baseline.json --mode deploy --output variables-results.json --timeout 360 --interval 10
 
-      - name: Publish verification summary
+      - name: Summary
         if: always()
-        shell: bash
+        env:
+          TARGET_SERIALS: ${{ steps.changes.outputs.serials }}
         run: |
-          echo '## Aruba Central NONPROD verification' >> "$GITHUB_STEP_SUMMARY"
-          echo '- Group: CX-ACCESS-NONPROD' >> "$GITHUB_STEP_SUMMARY"
-          echo '- Commit: `${{ github.sha }}`' >> "$GITHUB_STEP_SUMMARY"
+          echo '## Non-production deployment' >> "$GITHUB_STEP_SUMMARY"
+          echo "- Commit: $GITHUB_SHA" >> "$GITHUB_STEP_SUMMARY"
+          echo "- Selected variable devices: $TARGET_SERIALS" >> "$GITHUB_STEP_SUMMARY"
           for f in template-results.json variables-results.json; do
             if [[ -f "$f" ]]; then
               python - "$f" >> "$GITHUB_STEP_SUMMARY" <<'PY'
           import json, sys
-          with open(sys.argv[1], encoding='utf-8') as stream:
-              report = json.load(stream)
-          print(f"- {report['operation']}: **{report['status']}**")
-          for device in report['devices']:
-              print(f"  - {device['serial']}: {device['state']}")
+          with open(sys.argv[1], encoding='utf-8') as f:
+              r = json.load(f)
+          print(f"- {r['operation']}: **{r['status']}**")
+          for d in r['devices']:
+              print(f"  - {d['serial']}: {d['state']}")
           PY
             fi
           done

@@ -55,7 +55,13 @@ def deploy_template(central, inventory, apply):
     print(f"Template API result: {result}")
 
 
-def deploy_variables(central, inventory, environment, apply):
+def deploy_variables(
+    central,
+    inventory,
+    environment,
+    apply,
+    target_serials=None
+):
 
     variables_path = (
         BASE_DIR
@@ -68,20 +74,63 @@ def deploy_variables(central, inventory, environment, apply):
 
     devices = data.get("devices", {})
 
+    if not isinstance(devices, dict) or not devices:
+        raise ValueError("No device variables defined")
+
     allowed_serials = {
         device["serial"]
         for device in inventory.get("devices", [])
     }
 
-    for serial, device_data in devices.items():
+    # Validate all devices in variables.yml
+    unknown_devices = set(devices) - allowed_serials
 
-        if serial not in allowed_serials:
+    if unknown_devices:
+        raise ValueError(
+            f"Devices outside inventory: {sorted(unknown_devices)}"
+        )
+
+    # Determine deployment targets
+    if target_serials is None:
+        selected_serials = list(devices)
+    else:
+        if len(target_serials) != len(set(target_serials)):
+            raise ValueError("Duplicate serial numbers supplied")
+
+        missing = set(target_serials) - set(devices)
+
+        if missing:
             raise ValueError(
-                f"Device {serial} is not in the "
-                f"{environment} inventory"
+                f"Devices missing from variables.yml: {sorted(missing)}"
             )
 
-        variables = device_data["variables"]
+        selected_serials = target_serials
+
+    # Validate the complete selection before any API updates
+    for serial in selected_serials:
+
+        device_data = devices[serial]
+
+        if not isinstance(device_data, dict):
+            raise ValueError(
+                f"Invalid variable entry for {serial}"
+            )
+
+        variables = device_data.get("variables")
+
+        if not isinstance(variables, dict) or not variables:
+            raise ValueError(
+                f"Missing or empty variables for {serial}"
+            )
+
+    print(
+        f"Deploying variables to {len(selected_serials)} device(s)"
+    )
+
+    # Execute deployment
+    for serial in selected_serials:
+
+        variables = devices[serial]["variables"]
 
         print(f"\nDevice: {serial}")
         print(f"Variables: {list(variables.keys())}")
@@ -119,6 +168,13 @@ def main():
         action="store_true"
     )
 
+    parser.add_argument(
+        "--serial",
+        nargs="+",
+        default=None,
+        help="Optional list of device serial numbers"
+    )
+
     args = parser.parse_args()
 
     # Initial deployment safeguard
@@ -127,6 +183,11 @@ def main():
             raise RuntimeError(
                 "Production deployment is not authorised"
             )
+
+    if args.serial is not None and args.operation != "variables":
+        parser.error(
+            "--serial is only supported for variable deployments"
+        )
 
     inventory_path = (
         BASE_DIR
@@ -165,7 +226,8 @@ def main():
             central,
             inventory,
             args.environment,
-            args.apply
+            args.apply,
+            target_serials=args.serial
         )
 
 
