@@ -12,3 +12,5 @@ template:
 devices:
   - name: HOME_6200
     serial: CN44LM803H
+  - name: HOME_6200
+    serial: CN44LM80BH
