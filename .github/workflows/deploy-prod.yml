@@ -3,13 +3,24 @@ name: Deploy Aruba Central Prod
 on:
   workflow_dispatch:
     inputs:
+      deployment_mode:
+        description: Normal promotion or recovery from failed production attempt
+        required: true
+        default: normal
+        type: choice
+        options: [normal, recovery]
       commit_sha:
-        description: 'Full 40-character approved commit SHA (Optional)'
+        description: Optional target commit SHA (defaults to workflow main commit)
+        required: false
+        default: ''
+        type: string
+      failed_sha:
+        description: Required for recovery - SHA of failed production attempt
         required: false
         default: ''
         type: string
       confirmation:
-        description: 'Type DEPLOY-PROD to confirm production deployment'
+        description: Type DEPLOY-PROD
         required: true
         type: string
 
@@ -34,36 +45,46 @@ jobs:
       CENTRAL_REFRESH_TOKEN: ${{ secrets.CENTRAL_REFRESH_TOKEN }}
       LAST_DEPLOYED_SHA: ${{ vars.LAST_DEPLOYED_SHA }}
       TARGET_SHA: ${{ inputs.commit_sha || github.sha }}
+      FAILED_SHA: ${{ inputs.failed_sha }}
+      DEPLOYMENT_MODE: ${{ inputs.deployment_mode }}
       CONFIRMATION: ${{ inputs.confirmation }}
-
     steps:
-      - name: Validate manual confirmation and SHA format
+      - name: Validate manual inputs
         shell: bash
         run: |
           set -euo pipefail
           [[ "$CONFIRMATION" == 'DEPLOY-PROD' ]] || { echo 'Confirmation rejected'; exit 1; }
-          [[ "$TARGET_SHA" =~ ^[0-9a-fA-F]{40}$ ]] || { echo 'Full 40-character target SHA required'; exit 1; }
-          [[ "$LAST_DEPLOYED_SHA" =~ ^[0-9a-fA-F]{40}$ ]] || { echo 'LAST_DEPLOYED_SHA must be initialised to a verified production release'; exit 1; }
+          [[ "$TARGET_SHA" =~ ^[0-9a-fA-F]{40}$ ]] || { echo 'Invalid target SHA'; exit 1; }
+          [[ "$LAST_DEPLOYED_SHA" =~ ^[0-9a-fA-F]{40}$ ]] || { echo 'LAST_DEPLOYED_SHA must be initialized'; exit 1; }
+          if [[ "$DEPLOYMENT_MODE" == recovery ]]; then
+            [[ "$FAILED_SHA" =~ ^[0-9a-fA-F]{40}$ ]] || { echo 'Recovery requires a failed commit SHA'; exit 1; }
+          fi
 
-      - name: Checkout main for commit validation
+      - name: Checkout main and full Git history
         uses: actions/checkout@v4
         with:
           fetch-depth: 0
           persist-credentials: false
 
-      - name: Validate commit ancestry and promotion direction
+      - name: Validate commit relationships
         shell: bash
         run: |
           set -euo pipefail
-          git cat-file -e "${TARGET_SHA}^{commit}"
-          git cat-file -e "${LAST_DEPLOYED_SHA}^{commit}"
-          git merge-base --is-ancestor "$TARGET_SHA" "$GITHUB_SHA" || { echo 'Target is not on main history'; exit 1; }
-          git merge-base --is-ancestor "$LAST_DEPLOYED_SHA" "$TARGET_SHA" || { echo 'Target is older than the last verified production commit'; exit 1; }
-          echo "Previous verified production commit: $LAST_DEPLOYED_SHA"
-          echo "Selected commit: $TARGET_SHA"
-          echo 'NOTE: Automated NONPROD deployment eligibility is not yet implemented.'
+          for sha in "$TARGET_SHA" "$LAST_DEPLOYED_SHA"; do
+            git cat-file -e "${sha}^{commit}"
+            git merge-base --is-ancestor "$sha" "$GITHUB_SHA" || { echo "Commit not in main ancestry: $sha"; exit 1; }
+          done
+          git merge-base --is-ancestor "$LAST_DEPLOYED_SHA" "$TARGET_SHA" || { echo 'Target older than last verified release'; exit 1; }
+          if [[ "$DEPLOYMENT_MODE" == recovery ]]; then
+            git cat-file -e "${FAILED_SHA}^{commit}"
+            git merge-base --is-ancestor "$FAILED_SHA" "$GITHUB_SHA" || { echo 'Failed SHA not in main ancestry'; exit 1; }
+            git merge-base --is-ancestor "$LAST_DEPLOYED_SHA" "$FAILED_SHA" || { echo 'Failed SHA predates last verified release'; exit 1; }
+            git merge-base --is-ancestor "$FAILED_SHA" "$TARGET_SHA" || { echo 'Recovery target must be at or after failed SHA'; exit 1; }
+          fi
+          echo "Mode=$DEPLOYMENT_MODE; target=$TARGET_SHA; last verified=$LAST_DEPLOYED_SHA"
+          echo 'NOTE: Successful NONPROD eligibility check is not yet implemented.'
 
-      - name: Checkout selected commit
+      - name: Checkout selected target commit
         uses: actions/checkout@v4
         with:
           ref: ${{ inputs.commit_sha || github.sha }}
@@ -81,33 +102,59 @@ jobs:
       - name: Validate configuration
         run: python scripts/validate.py
 
-      - name: Detect incremental production changes
+      - name: Detect deployment scope
         id: changes
         shell: bash
         run: |
           set -euo pipefail
-          if git diff --quiet "$LAST_DEPLOYED_SHA" "$TARGET_SHA" -- templates/; then
-            TEMPLATE_CHANGED=false
+          if [[ "$DEPLOYMENT_MODE" == recovery ]]; then
+            BEFORE="$FAILED_SHA"
           else
-            TEMPLATE_CHANGED=true
+            BEFORE="$LAST_DEPLOYED_SHA"
           fi
-          SERIALS=$(python scripts/detect_changed_devices.py \
-            --environment prod \
-            --before "$LAST_DEPLOYED_SHA" \
-            --after "$TARGET_SHA")
-          if [[ "$SERIALS" == '[]' ]]; then
-            VARIABLES_CHANGED=false
+          # Recovery scope includes the failed attempt's changes as well as
+          # subsequent corrections, so a revert to the known-good content
+          # still triggers reapplication.
+          if [[ "$DEPLOYMENT_MODE" == recovery ]]; then
+            if git diff --quiet "$LAST_DEPLOYED_SHA" "$FAILED_SHA" -- templates/ && \
+               git diff --quiet "$FAILED_SHA" "$TARGET_SHA" -- templates/; then
+              TEMPLATE=false
+            else
+              TEMPLATE=true
+            fi
+          elif git diff --quiet "$BEFORE" "$TARGET_SHA" -- templates/; then
+            TEMPLATE=false
           else
-            VARIABLES_CHANGED=true
+            TEMPLATE=true
           fi
-          echo "template=$TEMPLATE_CHANGED" >> "$GITHUB_OUTPUT"
-          echo "variables=$VARIABLES_CHANGED" >> "$GITHUB_OUTPUT"
+          if [[ "$DEPLOYMENT_MODE" == recovery ]]; then
+            # Union of devices changed by the failed attempt and by the fix.
+            # The current detector reports removals as notices, not deletions.
+            A=$(python scripts/detect_changed_devices.py --environment prod --before "$LAST_DEPLOYED_SHA" --after "$FAILED_SHA")
+            B=$(python scripts/detect_changed_devices.py --environment prod --before "$FAILED_SHA" --after "$TARGET_SHA")
+            SERIALS=$(python - "$A" "$B" <<'PY'
+          import json,sys,yaml
+          a=set(json.loads(sys.argv[1])); b=set(json.loads(sys.argv[2]))
+          with open('environments/prod/variables.yml',encoding='utf-8') as f:
+              available=set((yaml.safe_load(f) or {}).get('devices',{}))
+          selected=sorted((a|b)&available)
+          removed=sorted((a|b)-available)
+          if removed:
+              print('NOTICE: selected devices absent from target variables file: '+','.join(removed),file=sys.stderr)
+          print(json.dumps(selected))
+          PY
+            )
+          else
+            SERIALS=$(python scripts/detect_changed_devices.py --environment prod --before "$BEFORE" --after "$TARGET_SHA")
+          fi
+          [[ "$SERIALS" == '[]' ]] && VARIABLES=false || VARIABLES=true
+          echo "template=$TEMPLATE" >> "$GITHUB_OUTPUT"
+          echo "variables=$VARIABLES" >> "$GITHUB_OUTPUT"
           echo "serials=$SERIALS" >> "$GITHUB_OUTPUT"
-          echo "Template changed: $TEMPLATE_CHANGED"
-          echo "Variables changed: $VARIABLES_CHANGED"
-          echo "Target devices: $SERIALS"
+          echo "Template selected: $TEMPLATE"
+          echo "Variables selected: $VARIABLES; devices: $SERIALS"
 
-      - name: Refresh and persist production OAuth tokens
+      - name: Refresh production OAuth tokens
         if: steps.changes.outputs.template == 'true' || steps.changes.outputs.variables == 'true'
         env:
           GH_TOKEN: ${{ secrets.GH_SECRETS_TOKEN }}
@@ -117,7 +164,7 @@ jobs:
         if: steps.changes.outputs.template == 'true'
         run: python scripts/precheck.py --environment prod --operation template --output prod-template-baseline.json
 
-      - name: Variable precheck for changed devices
+      - name: Variable precheck
         if: steps.changes.outputs.variables == 'true'
         shell: bash
         env:
@@ -125,10 +172,10 @@ jobs:
         run: |
           set -euo pipefail
           mapfile -t SERIALS < <(python -c 'import json,os; print("\n".join(json.loads(os.environ["SERIALS_JSON"])))')
-          (( ${#SERIALS[@]} > 0 )) || { echo 'No variable devices selected'; exit 1; }
+          (( ${#SERIALS[@]} > 0 )) || exit 1
           python scripts/precheck.py --environment prod --operation variables --serial "${SERIALS[@]}" --output prod-variables-baseline.json
 
-      - name: Deploy changed production variables
+      - name: Deploy production variables
         if: steps.changes.outputs.variables == 'true'
         shell: bash
         env:
@@ -137,7 +184,7 @@ jobs:
         run: |
           set -euo pipefail
           mapfile -t SERIALS < <(python -c 'import json,os; print("\n".join(json.loads(os.environ["SERIALS_JSON"])))')
-          (( ${#SERIALS[@]} > 0 )) || { echo 'No variable devices selected'; exit 1; }
+          (( ${#SERIALS[@]} > 0 )) || exit 1
           python scripts/deploy.py --environment prod --operation variables --serial "${SERIALS[@]}" --apply
 
       - name: Deploy production template
@@ -154,18 +201,17 @@ jobs:
         if: steps.changes.outputs.variables == 'true'
         run: python scripts/postcheck.py --baseline prod-variables-baseline.json --mode deploy --output prod-variables-results.json --timeout 360 --interval 10
 
-      - name: Record last fully verified production commit
+      - name: Record verified production commit
         if: success() && (steps.changes.outputs.template == 'true' || steps.changes.outputs.variables == 'true')
         env:
           GH_TOKEN: ${{ secrets.GH_SECRETS_TOKEN }}
           GH_REPO: ${{ github.repository }}
-        shell: bash
         run: |
           set -euo pipefail
           printf '%s' "$TARGET_SHA" | gh variable set LAST_DEPLOYED_SHA --env prod
           echo "Recorded verified production commit: $TARGET_SHA"
 
-      - name: Publish production summary
+      - name: Publish summary
         if: always()
         shell: bash
         env:
@@ -175,27 +221,27 @@ jobs:
         run: |
           {
             echo '## Aruba Central PROD deployment'
-            echo "- Previous verified SHA: $LAST_DEPLOYED_SHA"
-            echo "- Selected SHA: $TARGET_SHA"
-            echo "- Template changed: $TEMPLATE_CHANGED"
-            echo "- Variables changed: $VARIABLES_CHANGED"
-            echo "- Selected variable devices: $TARGET_SERIALS"
-            echo '- NONPROD eligibility verification: not yet implemented'
+            echo "- Mode: $DEPLOYMENT_MODE"
+            echo "- Last verified SHA before run: $LAST_DEPLOYED_SHA"
+            echo "- Failed SHA (recovery only): $FAILED_SHA"
+            echo "- Target SHA: $TARGET_SHA"
+            echo "- Template selected: $TEMPLATE_CHANGED"
+            echo "- Variables selected: $VARIABLES_CHANGED"
+            echo "- Variable devices: $TARGET_SERIALS"
+            echo '- NONPROD eligibility: manual verification still required'
           } >> "$GITHUB_STEP_SUMMARY"
           for f in prod-template-results.json prod-variables-results.json; do
             if [[ -f "$f" ]]; then
               python - "$f" >> "$GITHUB_STEP_SUMMARY" <<'PY'
           import json,sys
-          with open(sys.argv[1], encoding='utf-8') as stream:
-              report = json.load(stream)
-          print(f"- {report['operation']}: **{report['status']}**")
-          for device in report['devices']:
-              print(f"  - {device['serial']}: {device['state']}")
+          with open(sys.argv[1],encoding='utf-8') as f: r=json.load(f)
+          print(f"- {r['operation']}: **{r['status']}**")
+          for d in r['devices']: print(f"  - {d['serial']}: {d['state']}")
           PY
             fi
           done
 
-      - name: Upload verification artifacts
+      - name: Upload verification evidence
         if: always()
         uses: actions/upload-artifact@v4
         with:
