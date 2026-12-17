@@ -26,7 +26,7 @@ def load_policy(path):
         if rule["id"] in seen:
             raise ValueError(f"Duplicate rule id: {rule['id']}")
         seen.add(rule["id"])
-        if rule["type"] not in ("required", "prohibited"):
+        if rule["type"] not in ("required", "prohibited", "optional"):
             raise ValueError(f"Unsupported rule type for {rule['id']}: {rule['type']}")
         try:
             re.compile(rule["pattern"])
@@ -51,11 +51,13 @@ def validate(text, rules):
     for rule in rules:
         rx = re.compile(rule["pattern"])
         matches = [n for n, line in lines if rx.search(line)]
-        passed = bool(matches) if rule["type"] == "required" else not bool(matches)
+        passed = (bool(matches) if rule["type"] == "required" else
+                  not bool(matches) if rule["type"] == "prohibited" else True)
         results.append({
             "id": rule["id"], "description": rule["description"],
             "type": rule["type"], "passed": passed,
             "matching_lines": matches,
+            "present": bool(matches),
         })
     return results
 
@@ -79,7 +81,8 @@ def main():
         args.output.parent.mkdir(parents=True, exist_ok=True)
         args.output.write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
         for r in results:
-            print(f"[{'PASS' if r['passed'] else 'FAIL'}] {r['id']}: {r['description']} (lines: {r['matching_lines']})")
+            status = "OPTIONAL" if r["type"] == "optional" else ("PASS" if r["passed"] else "FAIL")
+            print(f"[{status}] {r['id']}: {r['description']} (present: {r['present']}, lines: {r['matching_lines']})")
         print(f"Static compliance: {'PASS' if report['passed'] else 'FAIL'} | report: {args.output}")
         return 0 if report["passed"] else 1
     except (OSError, ValueError, yaml.YAMLError) as exc:

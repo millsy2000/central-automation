@@ -25,3 +25,9 @@ rules:
     description: SNMPv3 configuration command exists
     type: optional
     pattern: '^\s*snmpv3\s+\S+'
+
+  # Example informational rule: presence is reported but never blocks deployment.
+  - id: BANNER-001
+    description: Login banner is optional
+    type: optional
+    pattern: '^\s*banner\s+motd(?:\s|$)'
