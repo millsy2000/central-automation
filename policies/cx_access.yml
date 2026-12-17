@@ -1,0 +1,33 @@
+# Demonstration-only source-presence policy for Aruba CX templates.
+# Conditional branches are not evaluated. Adapt patterns to your AOS-CX version.
+rules:
+  - id: NTP-001
+    description: NTP server command exists
+    type: required
+    pattern: '^\s*ntp server\s+\S+'
+
+  - id: LOG-001
+    description: Syslog destination command exists
+    type: required
+    pattern: '^\s*logging\s+\S+'
+
+  - id: SSH-001
+    description: SSH server command exists
+    type: required
+    pattern: '^\s*ssh server vrf\s+\S+'
+
+  - id: TELNET-001
+    description: Telnet server enablement is absent
+    type: prohibited
+    pattern: '^\s*telnet server(?:\s|$)'
+
+  - id: SNMP-001
+    description: SNMPv3 configuration command exists
+    type: optional
+    pattern: '^\s*snmpv3\s+\S+'
+
+  # Example informational rule: presence is reported but never blocks deployment.
+  - id: BANNER-001
+    description: Login banner is optional
+    type: optional
+    pattern: '^\s*banner\s+motd(?:\s|$)'
