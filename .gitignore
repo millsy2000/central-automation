@@ -6,3 +6,4 @@ __pycache__/
 *.pyc
 deployment-baseline.json
 deployment-results.json
+cleanup-branches.ps1
