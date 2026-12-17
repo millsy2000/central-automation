@@ -10,7 +10,7 @@ banner motd !
 user admin group administrators password plaintext %admin_pwd%
 clock timezone %_a_timezone%
 ntp server pool.ntp.org minpoll 4 maxpoll 4 iburst
-
+logging 10.100.0.50 severity notice include-auditable-events
 ssh server vrf default
 ssh server vrf mgmt
 snmp-server vrf default
