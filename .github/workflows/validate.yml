@@ -39,6 +39,22 @@ jobs:
         run: |
           python scripts/validate.py
 
+      - name: Validate Aruba CX Template Compliance
+        shell: bash
+        run: |
+          python scripts/validate_compliance.py \
+            --template templates/CX-ACCESS.arubatemplate \
+            --policy policies/cx_access.yml \
+            --output compliance-results.json
+
       - name: Compile Python Scripts
         run: |
           python -m compileall -q scripts/
+
+      - name: Upload Compliance Results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: compliance-results
+          path: compliance-results.json
+          if-no-files-found: ignore
