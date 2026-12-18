@@ -10,7 +10,7 @@ devices:
       description: "test description"
       description3: "test prod-description3"
       description4: "switch1 des4"
-      description5: "switch1 des5"     
+      description5: "switch1 des5"
       description6: "switch1 test prod-description6"
       uplink_port: "1/1/14"
   SG11KN200Z:

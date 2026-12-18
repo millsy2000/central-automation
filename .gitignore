@@ -8,3 +8,5 @@ deployment-baseline.json
 deployment-results.json
 cleanup-branches.ps1
 compliance-results.json
+*results.json
+*baseline.json
