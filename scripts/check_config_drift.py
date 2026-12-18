@@ -1,8 +1,7 @@
 #!/usr/bin/env python3
-"""Compare Git-approved production template and variables with Central Classic.
-Read-only. Exit 0=clean, 1=drift, 2=error. Requires PyYAML.
-"""
+"""Read-only Git vs Central Classic drift check. 0=PASS, 1=DRIFT, 2=ERROR."""
 import argparse
+import difflib
 import hashlib
 import json
 import re
@@ -11,117 +10,112 @@ import sys
 from email.parser import BytesParser
 from email.policy import default
 from pathlib import Path
-
 import yaml
 from central_api import CentralAPI
 
+SENSITIVE = re.compile(r'password|passwd|pwd|secret|token|private.?key|community|credential', re.I)
 
 def git_text(sha, path):
-    result = subprocess.run(['git', 'show', f'{sha}:{path}'], check=True,
-                            capture_output=True)
-    return result.stdout.decode('utf-8-sig')
+    return subprocess.run(['git', 'show', f'{sha}:{path}'], capture_output=True,
+                          check=True).stdout.decode('utf-8-sig')
 
-
-def normalize(text):
-    return text.replace('\r\n', '\n').replace('\r', '\n')
-
+def normalize(s):
+    return s.replace('\r\n', '\n').replace('\r', '\n')
 
 def parse_template(raw):
-    """CentralAPI.get_template returns bytes for multipart or str for text/plain."""
     if isinstance(raw, str):
         return raw
-    if not isinstance(raw, bytes):
-        raise ValueError('Unexpected Central template response type')
-    # A multipart response normally starts with --boundary. Derive boundary
-    # from the first line because CentralAPI.get() returns body, not headers.
-    first = raw.splitlines()[0] if raw else b''
-    if first.startswith(b'--') and len(first) > 2:
+    if not isinstance(raw, bytes) or not raw:
+        raise ValueError('Unexpected template response')
+    first = raw.splitlines()[0]
+    if first.startswith(b'--'):
         boundary = first[2:]
-        if boundary.endswith(b'--'):
-            raise ValueError('Empty multipart response')
         header = b'Content-Type: multipart/form-data; boundary="' + boundary + b'"\r\nMIME-Version: 1.0\r\n\r\n'
-        message = BytesParser(policy=default).parsebytes(header + raw)
-        if not message.is_multipart():
-            raise ValueError('Malformed multipart template response')
-        parts = list(message.iter_parts())
+        msg = BytesParser(policy=default).parsebytes(header + raw)
+        parts = list(msg.iter_parts()) if msg.is_multipart() else []
         if len(parts) != 1:
-            raise ValueError(f'Expected one template part, got {len(parts)}')
-        payload = parts[0].get_payload(decode=True)
-        if payload is None:
-            raise ValueError('Empty template payload')
-        return payload.decode('utf-8-sig')
+            raise ValueError('Expected one multipart template part')
+        return parts[0].get_payload(decode=True).decode('utf-8-sig')
     return raw.decode('utf-8-sig')
 
+def safe_value(key, value):
+    return '[REDACTED]' if SENSITIVE.search(key) else value
 
-def variables_from_response(body, serial):
-    if not isinstance(body, dict):
-        raise ValueError(f'Unexpected variable response for {serial}')
-    if body.get('device_serial') not in (None, serial):
-        raise ValueError(f'Variable response serial mismatch for {serial}')
-    variables = body.get('data', {}).get('variables')
-    if not isinstance(variables, dict):
-        raise ValueError(f'No valid variables dictionary returned for {serial}')
-    return variables
+def safe_line(line):
+    return '[REDACTED SENSITIVE LINE]\n' if SENSITIVE.search(line) else line
 
+def template_diff(before, after):
+    a = [safe_line(x) for x in before.splitlines(keepends=True)]
+    b = [safe_line(x) for x in after.splitlines(keepends=True)]
+    return ''.join(difflib.unified_diff(a, b, fromfile='Git expected',
+                                        tofile='Central actual', n=3))
 
 def compare_variables(expected, actual):
-    # Compare explicitly Git-managed _sys_ variables. Ignore only Central-only
-    # keys starting _sys_. _a_sys_ keys are NOT ignored.
-    missing = sorted(set(expected) - set(actual))
-    modified = sorted(k for k in set(expected) & set(actual)
-                      if expected[k] != actual[k])
-    unexpected = sorted(k for k in set(actual) - set(expected)
-                        if not k.startswith('_sys_'))
-    return {'missing': missing, 'modified': modified, 'unexpected': unexpected,
-            'drift': bool(missing or modified or unexpected)}
-
+    missing = sorted(expected.keys() - actual.keys())
+    modified = sorted(k for k in expected.keys() & actual.keys() if expected[k] != actual[k])
+    unexpected = sorted(k for k in actual.keys() - expected.keys() if not k.startswith('_sys_'))
+    details = {
+        'missing': {k: {'expected': safe_value(k, expected[k]), 'actual': None} for k in missing},
+        'modified': {k: {'expected': safe_value(k, expected[k]), 'actual': safe_value(k, actual[k])} for k in modified},
+        'unexpected': {k: {'expected': None, 'actual': safe_value(k, actual[k])} for k in unexpected},
+    }
+    return {'drift': bool(missing or modified or unexpected), 'missing': missing,
+            'modified': modified, 'unexpected': unexpected, 'details': details}
 
 def main():
-    parser = argparse.ArgumentParser()
-    parser.add_argument('--expected-sha', required=True)
-    parser.add_argument('--template-path', default='templates/CX-ACCESS.arubatemplate')
-    parser.add_argument('--variables-path', default='environments/prod/variables.yml')
-    parser.add_argument('--group', default='CX-ACCESS-PROD')
-    parser.add_argument('--template-name', default='CX-ACCESS')
-    parser.add_argument('--output', default='drift-results.json')
-    args = parser.parse_args()
-    report = {'status': 'ERROR', 'baseline_sha': args.expected_sha,
-              'group': args.group, 'template': args.template_name}
+    ap = argparse.ArgumentParser()
+    ap.add_argument('--expected-sha', required=True)
+    ap.add_argument('--template-path', default='templates/CX-ACCESS.arubatemplate')
+    ap.add_argument('--variables-path', default='environments/prod/variables.yml')
+    ap.add_argument('--group', default='CX-ACCESS-PROD')
+    ap.add_argument('--template-name', default='CX-ACCESS')
+    ap.add_argument('--output', default='drift-results.json')
+    a = ap.parse_args()
+    report = {'status': 'ERROR', 'baseline_sha': a.expected_sha,
+              'group': a.group, 'template': a.template_name}
     try:
-        if not re.fullmatch(r'[0-9a-fA-F]{40}', args.expected_sha):
-            raise ValueError('expected-sha must be a 40-character SHA')
-        expected_template = normalize(git_text(args.expected_sha, args.template_path))
-        inventory = yaml.safe_load(git_text(args.expected_sha, args.variables_path))
+        if not re.fullmatch(r'[0-9a-fA-F]{40}', a.expected_sha):
+            raise ValueError('Invalid baseline SHA')
+        before = normalize(git_text(a.expected_sha, a.template_path))
+        inventory = yaml.safe_load(git_text(a.expected_sha, a.variables_path))
         if not isinstance(inventory, dict) or not isinstance(inventory.get('devices'), dict):
-            raise ValueError('Git variables file must contain devices mapping')
+            raise ValueError('Invalid Git devices inventory')
         api = CentralAPI()
-        actual_template = normalize(parse_template(api.get_template(args.group, args.template_name)))
+        after = normalize(parse_template(api.get_template(a.group, a.template_name)))
         report['template_result'] = {
-            'drift': expected_template != actual_template,
-            'expected_sha256': hashlib.sha256(expected_template.encode()).hexdigest(),
-            'actual_sha256': hashlib.sha256(actual_template.encode()).hexdigest(),
+            'drift': before != after,
+            'expected_sha256': hashlib.sha256(before.encode()).hexdigest(),
+            'actual_sha256': hashlib.sha256(after.encode()).hexdigest(),
+            'unified_diff': template_diff(before, after) if before != after else '',
         }
         report['device_results'] = {}
         for serial, entry in sorted(inventory['devices'].items()):
-            if not isinstance(entry, dict) or not isinstance(entry.get('variables'), dict):
-                raise ValueError(f'Invalid Git variables for {serial}')
-            actual = variables_from_response(api.get_device_variables(serial), serial)
-            report['device_results'][serial] = compare_variables(entry['variables'], actual)
-        report['status'] = 'DRIFT' if (report['template_result']['drift'] or any(
-            v['drift'] for v in report['device_results'].values())) else 'PASS'
+            expected = entry['variables']
+            if not isinstance(expected, dict):
+                raise ValueError('Invalid Git variables mapping')
+            response = api.get_device_variables(serial)
+            if not isinstance(response, dict) or response.get('device_serial') not in (None, serial):
+                raise ValueError('Unexpected device variables response')
+            actual = response.get('data', {}).get('variables')
+            if not isinstance(actual, dict):
+                raise ValueError('Invalid Central variables mapping')
+            report['device_results'][serial] = compare_variables(expected, actual)
+        report['status'] = 'DRIFT' if report['template_result']['drift'] or any(
+            v['drift'] for v in report['device_results'].values()) else 'PASS'
     except Exception as exc:
-        # Avoid logging exception bodies that could contain API-returned secrets.
         report['status'] = 'ERROR'
         report['error_type'] = type(exc).__name__
-        print(f'[ERROR] Drift check could not complete: {type(exc).__name__}', file=sys.stderr)
-    Path(args.output).write_text(json.dumps(report, indent=2) + '\n', encoding='utf-8')
-    print(f"Central configuration drift: {report['status']}")
-    if 'template_result' in report:
-        print('Template drift:', report['template_result']['drift'])
+        print(f'[ERROR] Drift check incomplete ({type(exc).__name__})', file=sys.stderr)
+    Path(a.output).write_text(json.dumps(report, indent=2) + '\n', encoding='utf-8')
+    print('Central configuration drift:', report['status'])
+    if report.get('template_result', {}).get('drift'):
+        print(report['template_result']['unified_diff'])
     for serial, result in report.get('device_results', {}).items():
-        print(f"{serial}: {'DRIFT' if result['drift'] else 'PASS'}")
+        print(serial, 'DRIFT' if result['drift'] else 'PASS')
+        for category, changes in result['details'].items():
+            for key, pair in changes.items():
+                print(f"  {category}: {key}: expected={pair['expected']!r}, actual={pair['actual']!r}")
     return {'PASS': 0, 'DRIFT': 1, 'ERROR': 2}[report['status']]
-
 
 if __name__ == '__main__':
     sys.exit(main())
