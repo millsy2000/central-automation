@@ -1,0 +1,62 @@
+name: Check PROD Central Configuration Drift
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  drift:
+    runs-on: ubuntu-latest
+    environment: prod
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Install dependencies
+        run: pip install -r requirements.txt
+      - name: Check Central configuration drift
+        env:
+          LAST_DEPLOYED_SHA: ${{ vars.LAST_DEPLOYED_SHA }}
+          CENTRAL_BASE_URL: ${{ secrets.CENTRAL_BASE_URL }}
+          CENTRAL_CLIENT_ID: ${{ secrets.CENTRAL_CLIENT_ID }}
+          CENTRAL_CLIENT_SECRET: ${{ secrets.CENTRAL_CLIENT_SECRET }}
+          CENTRAL_ACCESS_TOKEN: ${{ secrets.CENTRAL_ACCESS_TOKEN }}
+          CENTRAL_REFRESH_TOKEN: ${{ secrets.CENTRAL_REFRESH_TOKEN }}
+          # Include any additional environment variables central_auth.py requires.
+        run: |
+          python scripts/check_config_drift.py \
+            --expected-sha "$LAST_DEPLOYED_SHA" \
+            --template-path templates/CX-ACCESS.arubatemplate \
+            --variables-path environments/prod/variables.yml \
+            --group CX-ACCESS-PROD \
+            --template-name CX-ACCESS \
+            --output drift-results.json
+      - name: Publish drift summary
+        if: always()
+        shell: bash
+        run: |
+          if [[ -f drift-results.json ]]; then
+            python - <<'PY' >> "$GITHUB_STEP_SUMMARY"
+          import json
+          from pathlib import Path
+          d = json.loads(Path('drift-results.json').read_text())
+          print('## Central configuration drift')
+          print('**Status:**', d['status'])
+          if 'template_result' in d:
+              print('\n**Template drift:**', d['template_result']['drift'])
+          for serial, item in d.get('device_results', {}).items():
+              print(f"- {serial}: {'DRIFT' if item['drift'] else 'PASS'}")
+          PY
+          fi
+      - name: Upload drift report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: prod-drift-results
+          path: drift-results.json
+          if-no-files-found: ignore
