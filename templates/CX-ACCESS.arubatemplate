@@ -15,7 +15,6 @@ ssh server vrf default
 ssh server vrf mgmt
 snmp-server vrf default
 
-
 %if vsf_config%
    %vsf_config%
 %endif%
